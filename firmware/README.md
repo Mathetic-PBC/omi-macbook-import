@@ -56,9 +56,11 @@ To build from a different upstream commit (for example the exact release, `2fd0a
 
 ## Build
 
-On GitHub: push a change under `firmware/`, or run the workflow "Firmware (Omi CV1 tap-to-mute)" by hand. Open the finished run in a browser and download `omi-cv1-tapmute-3.0.24.zip` under Artifacts. That file is what you install. You must be signed in to GitHub to download it.
+On GitHub: push a change under `firmware/`, or run the workflow "Firmware (Omi CV1 tap-to-mute)" by hand. Open the finished run in a browser and download `omi-cv1-tapmute-3.0.24.zip` under Artifacts. That file is what you install. You must be signed in to GitHub to download it. Use the browser: `gh run download` unpacks the zip.
 
 On a computer with git and Docker: `firmware/build.sh`. The file appears in `firmware/.build/out/`. The first build downloads about 1.5 GB.
+
+To run the simulator cases: `firmware/build.sh prepare`, then `firmware/build.sh sim`.
 
 ## Install
 
@@ -85,11 +87,13 @@ If the tap does nothing after the restart, the pendant kept its old firmware. Se
 
 ## If the update does not take
 
-Some pendants cannot be updated over Bluetooth at all, with this file or with upstream's own. They left the factory with a bootloader that misreads the uploaded file and deletes it. Upstream describes this in `omi/firmware/docs/cv1-manufacturing-and-field-recovery.md` and in issues #24100 and #26635. Pendants that left the factory with firmware 3.0.20 or 3.0.21 are the ones at risk. A pendant that has taken a firmware update from the Omi app before is fine.
+Some pendants cannot be updated over Bluetooth at all, with this file or with upstream's own. They left the factory with a bootloader that misreads the uploaded file and deletes it. Upstream describes this in `omi/firmware/docs/cv1-manufacturing-and-field-recovery.md` and in issues #24100 and #26635. By upstream's account, pendants that left the factory with firmware 3.0.20 or 3.0.21 are the ones at risk. A pendant that has already taken a firmware update from the Omi app is very likely fine.
 
 On an affected pendant the upload finishes, the pendant restarts, and it is still on the old firmware. Nothing is damaged. Do not keep retrying. The only fixes are a wired reflash of the bootloader (the pendant must be opened, and it needs an SWD programmer) or a replacement from Omi.
 
 You cannot tell which bootloader a pendant has before trying.
+
+The same thing happens on any pendant that already runs an official version newer than 3.0.24: the bootloader refuses an older file. Then rebuild this patch on the newer version.
 
 ## Go back to the official firmware
 
@@ -103,7 +107,7 @@ To get an older upstream version back anyway, build it here under a newer signed
 ## Risk
 
 - The bootloader does not keep the old firmware. If a new firmware installs but does not start, nothing switches back by itself.
-- 3.0.24 has a safe mode for that case. After three failed starts in a row it starts in a small mode that only accepts a new firmware over Bluetooth. The light pulses red once a second. You can also force it: with the pendant on the charger, hold the button for 10 seconds while it powers on. Then install the official file as above.
+- 3.0.24 has a safe mode for that case. After three failed starts in a row it starts in a small mode that only accepts a new firmware over Bluetooth. The light pulses red once a second. You can also force it: turn the pendant off, put it on the charger, then press the button and keep it held for 10 seconds. Then install the official file as above.
 - Safe mode cannot help if the firmware fails before it gets that far, or if the Bluetooth chip's own firmware is damaged. Then only a wired reflash helps. This patch changes button and light code that runs after start-up, and the update does not touch the Bluetooth chip or the bootloader. A failure of that kind would have to come from upstream's code, not the patch. It is unlikely, not impossible.
 - Do not let the battery run out or walk away during the upload. An interrupted upload is harmless: the old firmware keeps running. A power cut during the short copy at restart is retried at the next start.
 - Anyone in Bluetooth range can upload firmware to a CV1. Upstream ships it that way: the update service needs no pairing, and the signing key is a public sample key. This firmware does not change that.
