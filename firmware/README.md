@@ -114,6 +114,7 @@ Checked by building and by reading the code:
 
 - The patches apply cleanly to the pinned commit, to release 3.0.24 and to upstream main at `905d9cd`.
 - The firmware builds with upstream's build image and SDK revision.
+- The build is the same as upstream's. Run on upstream's unchanged 3.0.24 source (workflow run by hand, `patches` unticked), it produced upstream's released 3.0.24 image byte for byte, apart from the signature, which is random each time.
 - The built file is signed with the key that CV1 bootloaders accept, and it has the same layout as upstream's 3.0.24 file. The build fails if the signature does not check.
 
 Checked in upstream's simulator. It runs the real button, settings, mute and main-loop code on a PC. The radio, light, motor and storage card are stand-ins.
