@@ -1,4 +1,5 @@
 import Foundation
+import OmiImportCore
 import Security
 
 enum Paths {
@@ -103,9 +104,31 @@ struct Settings: Codable, Equatable {
     var engelbartRowID: String?
     /// When something last arrived, from the phone or the cloud.
     var lastImport: Date?
+    /// Where the mailbox is: the address of its function.
+    var mailbox: String?
+    /// Leave what was collected in the mailbox instead of deleting it there.
+    var keepInCloud = false
+    /// Turn recordings into text on this Mac.
+    var transcribe = true
 
     var destinationURL: URL? { destination.map { URL(fileURLWithPath: $0, isDirectory: true) } }
     var inEngelbart: Bool { engelbartRowID != nil && engelbartFolder == destination }
+    var mailboxURL: URL? { mailbox.flatMap(MailboxAddress.url(from:)) }
+
+    init() {}
+
+    /// Settings written by an earlier version lack the newer keys.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        destination = try values.decodeIfPresent(String.self, forKey: .destination)
+        engelbart = try values.decodeIfPresent(EngelbartChoice.self, forKey: .engelbart) ?? .undecided
+        engelbartFolder = try values.decodeIfPresent(String.self, forKey: .engelbartFolder)
+        engelbartRowID = try values.decodeIfPresent(String.self, forKey: .engelbartRowID)
+        lastImport = try values.decodeIfPresent(Date.self, forKey: .lastImport)
+        mailbox = try values.decodeIfPresent(String.self, forKey: .mailbox)
+        keepInCloud = try values.decodeIfPresent(Bool.self, forKey: .keepInCloud) ?? false
+        transcribe = try values.decodeIfPresent(Bool.self, forKey: .transcribe) ?? true
+    }
 
     static func load() -> Settings {
         guard let data = try? Data(contentsOf: Paths.settings) else { return Settings() }

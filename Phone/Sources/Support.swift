@@ -1,4 +1,5 @@
 import Foundation
+import OmiImportCore
 import Security
 
 enum Paths {
@@ -48,27 +49,31 @@ enum Log {
     }
 }
 
-/// The pairing code, kept in the keychain and nowhere else.
-enum PairingCode {
+/// What the Mac's QR code said: where the mailbox is and the pairing code.
+/// Kept in the keychain and nowhere else.
+enum SavedPairing {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "com.mathetic.OmiRelay.mac",
-        kSecAttrAccount as String: "pairing-code",
+        kSecAttrService as String: "com.mathetic.OmiRelay.mailbox",
+        kSecAttrAccount as String: "pairing-link",
     ]
 
-    static var value: String? {
+    static var value: PairingLink? {
+        #if DEBUG
+        if let text = ProcessInfo.processInfo.environment["OMI_RELAY_PAIR"] { return PairingLink(text) }
+        #endif
         var query = query
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        return String(data: data, encoding: .utf8).flatMap(PairingLink.init)
     }
 
-    static func save(_ code: String) -> Bool {
+    static func save(_ link: PairingLink) -> Bool {
         remove()
         var item = query
-        item[kSecValueData as String] = Data(code.utf8)
+        item[kSecValueData as String] = Data(link.text.utf8)
         // Readable while the phone is locked, which is when most sending happens.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess

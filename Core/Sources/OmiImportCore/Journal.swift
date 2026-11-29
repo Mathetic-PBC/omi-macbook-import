@@ -261,7 +261,7 @@ public struct Assembler {
                                   seconds: seconds, bytes: bytes, device: device, firmware: firmware,
                                   clockNote: note, importedAt: now,
                                   spans: segment.spans)
-        try Data(layout.note(for: recording, audioFile: audio.lastPathComponent).utf8)
+        try Data(layout.note(for: recording).utf8)
             .write(to: day.appendingPathComponent("\(base).md"), options: .atomic)
         return recording
     }

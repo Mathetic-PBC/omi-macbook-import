@@ -14,8 +14,8 @@ None of it has been run against a pendant yet. The tests drive the code with
 a simulated pendant written from the same source (`Core/Tests/…/FakePendant.swift`).
 
 The phone app (Omi Relay) is the only thing that talks to the pendant. The
-Mac app did at first; it now only receives what the phone sends, which is
-the last section here.
+Mac app did at first; it now only collects what the phone leaves in a
+mailbox, which is the last section here.
 
 ## Two firmwares
 
@@ -204,41 +204,111 @@ was made.
   second on a phone, some eight times faster than audio is recorded.
 - How much live audio the radio drops on firmware before 3.0.24 with the
   phone in a pocket. The log's count after a day of wear answers it.
-- Whether iOS lets the app reach the Mac over the local network from the
-  background as reliably as it does from the foreground.
+- Whether iOS gives the app enough time in the background, between the
+  pendant's notifications, for the short requests around each upload.
+- Which of the settings above the pendant this was written for has.
 - Why some pendants' clocks run minutes fast, as omi-collector reports.
 - How many records a retail pendant's ring holds. INFO says; the app logs it.
 
-## Phone to Mac
+## Settings and the button
+
+Read from `main` at `905d9cd` on 2026-11-28 (`transport.c`, `button.c`,
+`haptic.c`, `capture_mute.c`). Not every released firmware has all of these;
+the phone app looks for each characteristic and shows only what is there.
+
+| Service | Characteristic | Use |
+|---|---|---|
+| Settings `19B10010` | `19B10011` read, write | the light, one byte, 0 to 100 |
+| | `19B10012` read, write | microphone gain, one byte, 0 to 8 |
+| | `19B10013` read, notify | one byte, 1 while charging |
+| | `19B10015` read, write | mute, one byte: 1 stops storing and sending. Kept across restarts and disconnections |
+| | `19B10016` read, write | power: 0 active, 1 off, 2 paused. Not used by the app |
+| Button `23BA7924-0000-1000-7450-346EAC492E92` | `23BA7925-…` notify | two 32-bit numbers; the first is 1 tap, 2 double tap, 3 long press, 4 pressed, 5 released |
+| Haptic `CAB1AB95-2EA5-4F4D-BB56-874B72CFC984` | `CAB1AB96-…` write | 1, 2 or 3 for a buzz of 100, 300 or 500 ms |
+
+**One tap mutes.** Stock firmware tells the phone about a tap and does
+nothing else with it. The phone flips the mute and answers with a buzz: long
+for muted, short for recording again. This works only while the phone is
+connected. The firmware in `firmware/` does it on the pendant instead, with
+the light as the sign, and flips the mute before it reports the tap. So on
+every tap the phone reads the mute first: changed means the pendant did it,
+unchanged means it is the phone's to do. Nothing depends on the version
+string, which the patched firmware leaves as it was.
+
+**Firmware with no mute.** Before 3.0.24 a connected pendant stores nothing
+and sends everything live, so the phone can mute by letting go of what it
+hears. That mute ends when the connection does: the pendant never knew, and
+stores again by itself. The app says so when it is that kind of mute.
+
+Mute has no notification. The phone reads it every 30 seconds and after
+every tap, since the pendant's own button may have changed it.
+
+## Phone to Mac: the mailbox
 
 Not the pendant's protocol, but the other half of the path. Code:
-`Core/Sources/OmiImportCore/Handoff.swift`.
+`Core/Sources/OmiImportCore/Mailbox.swift`, `Sealed.swift`, and the server in
+`supabase/functions/mailbox`.
 
-The Mac listens on TCP port 47843 and announces `_omi-import._tcp` over
-Bonjour. The connection is TLS 1.2 with a pre-shared key
-(`TLS_PSK_WITH_AES_128_GCM_SHA256`): both sides derive the key as
-HMAC-SHA256 of the string `omi-import handoff v1`, keyed by the pairing
-code. The code is 20 characters from a 32-character alphabet, 100 bits,
-made on the Mac and typed into the phone once. A wrong code fails the TLS
-handshake, before any message.
+The phone and the Mac are rarely awake on one network at the same time, so
+they never talk to each other. The phone leaves each recording in a mailbox,
+a small server (a Supabase function, two tables and a private bucket), and
+the Mac collects.
 
-Messages are JSON behind a four-byte big-endian length; times are seconds
-since 1970. For each recording, on one connection, in order:
+**The code.** The Mac makes a pairing code: 20 characters from a
+32-character alphabet, 100 bits. It shows the phone a QR code holding the
+mailbox's address and the code. From the code both derive, with HKDF-SHA256
+and the salt `omi-import mailbox v1`, two values that don't give each other
+away:
 
-| | From | |
+- a token (`info` = `token`), sent as `x-mailbox-token` with every request.
+  The server keeps only its SHA-256.
+- a content key (`info` = `content`), which never leaves the devices.
+
+A project holds one mailbox. The first `open` makes it; after that a
+different token is let in only by a caller who also shows the old one, which
+is how a new code replaces an old.
+
+**A recording, sealed.** `"OMIB"`, a version byte, a 16-byte random salt,
+then frames of `[length u32 BE][ChaCha20-Poly1305 ciphertext and tag]`. The
+key is HKDF of the content key with that salt. The first frame is the offer
+as JSON (`start`, `seconds`, `bytes`, `sha256`, `device`, `firmware`,
+`clockNote`); the rest are the audio, a megabyte each. A frame's nonce is
+its number and its kind (offer, audio, last audio), so a frame dropped,
+moved, or cut off the end makes the next one fail. The whole run is cut into
+parts of at most 32 MB, stored as `<mailbox>/<item>/<n>`. The server sees
+sizes and times, nothing else: not when the recording was made, not how
+long it is.
+
+**Requests.** One POST of JSON with a `do` field.
+
+| `do` | From | |
 |---|---|---|
-| offer | phone | `version`, `start`, `seconds`, `bytes`, `sha256`, `device`, `firmware`, `clockNote` |
-| answer | Mac | `want` true, or false with the `file` it already has under that hash |
-| the file | phone | exactly `bytes` bytes, when wanted |
-| receipt | Mac | `stored` true with `file`, or false with `error` |
+| `open` | either | makes or finds the mailbox; with `replaces`, moves it to a new code |
+| `put` | phone | `id`, `bytes`, `parts` → a link to upload each part to, or `have: true` |
+| `sent` | phone | the server adds up what arrived; only if it matches is the item `ready` |
+| `sync` | either | what is ready, how much is there, and the notes |
+| `get` | Mac | links to download an item's parts from |
+| `took` | Mac | deletes the item, or with `keep` leaves it and stops offering it |
+| `clear` | Mac | deletes everything kept that way |
+| `note` | either | leaves a small encrypted note under a name |
+| `close` | either | deletes the mailbox and everything in it |
 
-The Mac writes the bytes to a temporary file, hashing as they arrive. If
-the size and hash match the offer it moves the file into the day's folder,
-writes the note, adds a line to its ledger with the hash, syncs, and sends
-the receipt. The phone deletes its copy on a receipt or on "I have that
-one", and on nothing else, so a recording is always whole in at least one
-place and never kept twice. A connection with nothing moving for 30 s is
-dropped by whichever side notices.
+The item's `id` is made from the audio's hash, so offering a recording
+twice is offering one thing.
 
-There is no forward secrecy: someone who records the traffic and later
-learns the code can read it. A new code on the Mac ends the old one.
+**Who lets go when.** The phone deletes its copy when `sent` succeeds. From
+then until the Mac collects, the mailbox's copy is the only one. The Mac
+downloads, opens, checks the size and hash against the offer, files the
+audio with its note and ledger line, and only then says `took`. A recording
+it can't open (another code, or damage) is left in the mailbox.
+
+**Notes.** Three, each a sealed JSON value: `pendant` (phone to Mac: is it
+connected, battery, muted, settings, what is waiting on the phone), `wishes`
+(Mac to phone: settings to change on the pendant; the phone carries them out
+once, when the pendant is there, and says so in its next `pendant` note),
+`mac` (when the Mac last looked).
+
+**What the code doesn't protect.** There is no forward secrecy: someone who
+copies the mailbox's contents and later learns the code can read them. The
+server's operator, or anyone with the project's keys, can delete what is
+waiting or refuse service, but can't read or forge a recording.

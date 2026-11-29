@@ -48,7 +48,26 @@ public struct RecordingLayout {
     /// Where a transfer in progress writes before it is complete.
     public var incomingFolder: URL { stateFolder.appendingPathComponent("incoming", isDirectory: true) }
 
-    public func note(for recording: Recording, audioFile: String) -> String {
+    /// The people and voiceprints, kept with the recordings.
+    public var peopleURL: URL { stateFolder.appendingPathComponent("people.json") }
+
+    /// Where a recording's transcript is kept: beside the ledger, under the
+    /// same day and name as the audio.
+    public func transcriptURL(for file: String) -> URL {
+        stateFolder.appendingPathComponent("transcripts", isDirectory: true)
+            .appendingPathComponent((file as NSString).deletingPathExtension + ".json")
+    }
+
+    /// The note beside a recording's audio.
+    public func noteURL(for file: String) -> URL {
+        folder.appendingPathComponent((file as NSString).deletingPathExtension + ".md")
+    }
+
+    /// The note for a recording: when, how long, from what, who spoke, and
+    /// once it has been transcribed, what was said. Each line of the
+    /// transcript carries the speaker's name and the time of day.
+    public func note(for recording: Recording, transcript: Transcript? = nil, people: People = People()) -> String {
+        let audioFile = (recording.file as NSString).lastPathComponent
         let start = format("yyyy-MM-dd HH:mm:ss xxx", recording.start)
         let heading = format("EEEE d MMMM yyyy, HH:mm", recording.start)
         var lines = [
@@ -56,12 +75,48 @@ public struct RecordingLayout {
             "",
             "- Started: \(start)",
             "- Length: \(Self.length(recording.seconds))",
-            "- Audio: [\(audioFile)](\(audioFile.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? audioFile))",
-            "- Pendant: \(recording.device)\(recording.firmware.map { ", firmware \($0)" } ?? "")",
         ]
+        if let transcript, !transcript.lines.isEmpty {
+            let names = transcript.personIDs.map { people.label($0) }
+            if !names.isEmpty { lines.append("- Speakers: \(names.joined(separator: ", "))") }
+        }
+        lines.append("- Audio: [\(audioFile)](\(audioFile.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? audioFile))")
+        lines.append("- Pendant: \(recording.device)\(recording.firmware.map { ", firmware \($0)" } ?? "")")
         if let note = recording.clockNote { lines.append("- Clock: \(note)") }
         lines.append("- Imported: \(format("yyyy-MM-dd HH:mm", recording.importedAt))")
+        guard let transcript else { return lines.joined(separator: "\n") + "\n" }
+        lines.append("- Transcribed: \(format("yyyy-MM-dd HH:mm", transcript.madeAt)), on this Mac, by \(transcript.engine)")
+        lines.append("")
+        lines.append("## Transcript")
+        if transcript.lines.isEmpty {
+            lines.append("")
+            lines.append("No speech found.")
+        }
+        for line in transcript.lines {
+            let person = transcript.voices.indices.contains(line.voice) ? transcript.voices[line.voice].person : ""
+            let time = format("HH:mm:ss", recording.start.addingTimeInterval(line.start))
+            lines.append("")
+            lines.append("**\(people.label(person))** (\(time)) \(line.text)")
+        }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Writes a recording's note, unless a person has changed the one that
+    /// is there. `previous` is the digest of what the app last wrote; with
+    /// none, the note counts as the app's when it is still the plain one
+    /// written at import. Gives the digest of what was written, or nil when
+    /// the note was left alone.
+    @discardableResult
+    public func write(note: String, for recording: Recording, previous: String?) throws -> String? {
+        let url = noteURL(for: recording.file)
+        if let existing = try? Data(contentsOf: url) {
+            let ours = previous.map { $0 == existing.sha256 } ?? (existing == Data(self.note(for: recording).utf8))
+            guard ours else { return nil }
+        }
+        let data = Data(note.utf8)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        return data.sha256
     }
 
     public static func length(_ seconds: Double) -> String {

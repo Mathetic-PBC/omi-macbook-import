@@ -3,25 +3,39 @@ import Combine
 import OmiImportCore
 import SwiftUI
 
-/// The app's state: the chosen folder, Engelbart, the phone, Omi's cloud,
-/// and what is held. Everything the windows and the menu show comes from here.
+/// The app's state: the chosen folder, Engelbart, the mailbox, the pendant
+/// as the phone reports it, Omi's cloud, and what is held: recordings, what
+/// was said in them, and who said it. Everything the window and the menu
+/// show comes from here.
 @MainActor
 final class ImportController: ObservableObject {
     static let shared = ImportController()
 
     @Published var settings = Settings.load() { didSet { if settings != oldValue { settings.save() } } }
     @Published private(set) var rows: [Row] = []
+    @Published private(set) var transcripts: [String: Transcript] = [:]
+    @Published private(set) var people = People()
+    /// The recording being transcribed now.
+    @Published private(set) var transcribing: String?
+    @Published private(set) var speechStatus: String?
+    @Published private(set) var speechProblem = false
+
+    @Published private(set) var mailboxStatus: String?
+    @Published private(set) var mailboxProblem = false
+    @Published private(set) var mailboxCounts: MailboxCounts?
+    /// The pairing code; shown to the phone as a QR code with the address.
+    @Published private(set) var phoneCode = PairingCode.value.flatMap(Pairing.normalize)
+    /// The pendant, as the phone last described it.
+    @Published private(set) var pendant: PendantReport?
+    /// Settings sent to the phone that it hasn't said it carried out.
+    @Published private(set) var wishes: PendantWishes?
+    @Published private(set) var progress: Progress?
+
     /// What Omi's cloud last said; nil with no key.
     @Published private(set) var cloudStatus: String?
     @Published private(set) var cloudProblem = false
     @Published private(set) var cloudConnected = CloudKey.value?.isEmpty == false
-    /// What the phone last did; nil before the app is listening.
-    @Published private(set) var phoneStatus: String?
-    @Published private(set) var phoneProblem = false
-    /// The pairing code, shown in Setup for typing into the phone.
-    @Published private(set) var phoneCode = PairingCode.value.flatMap(Pairing.normalize)
-    @Published private(set) var progress: Progress?
-    @Published private(set) var isTransferring = false
+
     @Published var engelbartQuestion: Question?
     @Published private(set) var engelbartStatus: EngelbartStatus = .notAdded
     @Published private(set) var engelbartBusy = false
@@ -33,14 +47,19 @@ final class ImportController: ObservableObject {
         var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
     }
 
-    /// One line of the Recordings pane: audio the phone took off the
-    /// pendant, or a conversation from Omi's cloud.
+    /// One line of the Recordings list: audio from the pendant, or a
+    /// conversation from Omi's cloud.
     struct Row: Identifiable, Equatable {
         var id: String { file }
         var file: String
         var start: Date
         var seconds: Double
-        var from: String
+        var fromCloud: Bool
+        /// Who spoke, most first, as `Person.id`s.
+        var speakers: [String] = []
+        /// The first words said.
+        var preview = ""
+        var transcribed = false
     }
 
     struct Question: Equatable {
@@ -53,12 +72,17 @@ final class ImportController: ObservableObject {
         case failed(String)
     }
 
-    private var phone: PhoneLink?
+    private var mailbox: MailboxLink?
     private var cloud: CloudLink?
+    private var speech: SpeechQueue?
+    private var recordings: [String: Recording] = [:]
     private var observers: [NSObjectProtocol] = []
 
+    var isBusy: Bool { progress != nil || transcribing != nil }
+    private var layout: RecordingLayout? { settings.destinationURL.map { RecordingLayout(folder: $0) } }
+
     func start() {
-        reloadLedger()
+        reloadLibrary()
         refreshEngelbartStatus()
         // An app quitting may be Engelbart letting go of its library.
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
@@ -71,10 +95,13 @@ final class ImportController: ObservableObject {
         let cloud = CloudLink(controller: self)
         self.cloud = cloud
         cloud.start()
-        let phone = PhoneLink(controller: self)
-        self.phone = phone
+        let speech = SpeechQueue(controller: self)
+        self.speech = speech
+        speech.addBacklog()
+        let mailbox = MailboxLink(controller: self)
+        self.mailbox = mailbox
         if phoneCode == nil, settings.destination != nil { makePhoneCode() }
-        phone.restart()
+        mailbox.start()
     }
 
     // MARK: Folder
@@ -86,7 +113,7 @@ final class ImportController: ObservableObject {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Use This Folder"
-        panel.message = "Choose the folder recordings are copied into."
+        panel.message = "Choose the folder recordings are kept in."
         panel.directoryURL = settings.destinationURL ?? Self.suggestedParent
         guard panel.runModal() == .OK, let url = panel.url else { return }
         use(url)
@@ -123,12 +150,14 @@ final class ImportController: ObservableObject {
         guard path != settings.destination else { return }
         settings.destination = path
         Log.write("folder: \(path)")
-        reloadLedger()
+        speech?.stop()
+        reloadLibrary()
         refreshEngelbartStatus()
         askAboutEngelbart()
         if phoneCode == nil { makePhoneCode() }
-        phone?.restart()
+        mailbox?.restart()
         cloud?.reset()
+        speech?.addBacklog()
     }
 
     func openFolder() {
@@ -136,9 +165,15 @@ final class ImportController: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func reveal(_ row: Row) {
+    func reveal(_ file: String) {
         guard let folder = settings.destinationURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent(row.file)])
+        NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent(file)])
+    }
+
+    func audioURL(_ file: String) -> URL? {
+        guard let url = settings.destinationURL?.appendingPathComponent(file),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
     }
 
     // MARK: Engelbart
@@ -232,28 +267,48 @@ final class ImportController: ObservableObject {
         }
     }
 
-    // MARK: The phone
+    // MARK: The mailbox
 
-    var canImportNow: Bool { settings.destination != nil && cloudConnected }
+    /// What the phone scans: where the mailbox is, and the code.
+    var pairingLink: PairingLink? {
+        guard let address = settings.mailboxURL, let code = phoneCode else { return nil }
+        return PairingLink(mailbox: address, code: code)
+    }
 
-    /// Looks at Omi's cloud now. The phone sends by itself.
-    func importNow() {
+    /// Takes a mailbox address as typed. False when it isn't one.
+    func setMailbox(address typed: String) -> Bool {
+        guard let url = MailboxAddress.url(from: typed) else { return false }
+        guard url.absoluteString != settings.mailbox else { return true }
+        settings.mailbox = url.absoluteString
+        mailboxCounts = nil
+        if phoneCode == nil { makePhoneCode() }
+        mailbox?.restart()
+        return true
+    }
+
+    func checkNow() {
+        mailbox?.visit()
         cloud?.reset()
     }
 
-    func setPhoneStatus(_ text: String?, problem: Bool = false) {
-        phoneStatus = text
-        phoneProblem = problem
+    func setMailboxStatus(_ text: String?, problem: Bool = false) {
+        mailboxStatus = text
+        mailboxProblem = problem
+    }
+
+    func setMailbox(counts: MailboxCounts) {
+        mailboxCounts = counts
     }
 
     func setProgress(_ value: Progress?) {
         progress = value
-        isTransferring = value != nil
     }
 
     func didReceive(_ recording: Recording) {
         settings.lastImport = Date()
-        reloadLedger()
+        recordings[recording.file] = recording
+        rebuildRows()
+        speech?.add(recording.file, first: true)
     }
 
     private func makePhoneCode() {
@@ -263,22 +318,232 @@ final class ImportController: ObservableObject {
     }
 
     /// A new code: the phone paired before can no longer send until it is
-    /// given this one.
+    /// shown this one. What is waiting under the old code is collected first.
     func newPhoneCode() {
-        makePhoneCode()
-        phone?.restart()
+        let old = phoneCode
+        let new = Pairing.newCode()
+        Task {
+            do {
+                if let old { try await mailbox?.move(from: old, to: new) }
+                guard PairingCode.save(new) else { return }
+                phoneCode = new
+                setMailboxStatus("New code. Show it to your phone.")
+            } catch {
+                setMailboxStatus("The code wasn't changed: \((error as? MailboxError)?.text ?? error.localizedDescription)", problem: true)
+            }
+            mailbox?.restart()
+        }
     }
 
-    func reloadLedger() {
-        guard let folder = settings.destinationURL else { rows = []; return }
-        let layout = RecordingLayout(folder: folder)
-        let pendant = Ledger.load(from: layout.ledgerURL).recordings.map {
-            Row(file: $0.file, start: $0.start, seconds: $0.seconds, from: "Pendant")
+    func setKeepInCloud(_ keep: Bool) {
+        settings.keepInCloud = keep
+    }
+
+    func clearKept() {
+        mailbox?.clearKept()
+    }
+
+    // MARK: The pendant
+
+    func setPendant(_ report: PendantReport) {
+        pendant = report
+        if let sent = wishes, let applied = report.appliedWishes, applied >= sent.at.addingTimeInterval(-0.5) { wishes = nil }
+    }
+
+    /// Asks the phone to change something on the pendant. Each change is
+    /// added to what was already asked and not yet done.
+    func wish(_ change: (inout PendantWishes) -> Void) {
+        var next = wishes ?? PendantWishes()
+        change(&next)
+        next.at = Date()
+        wishes = next
+        mailbox?.send(next)
+    }
+
+    // MARK: Recordings, transcripts, people
+
+    func reloadLibrary() {
+        guard let layout else {
+            rows = []
+            transcripts = [:]
+            recordings = [:]
+            people = People()
+            return
+        }
+        let ledger = Ledger.load(from: layout.ledgerURL).recordings
+        recordings = Dictionary(ledger.map { ($0.file, $0) }, uniquingKeysWith: { $1 })
+        people = People.load(from: layout.peopleURL)
+        transcripts = Dictionary(ledger.compactMap { recording in
+            Transcript.load(from: layout.transcriptURL(for: recording.file)).map { (recording.file, $0) }
+        }, uniquingKeysWith: { $1 })
+        rebuildRows()
+    }
+
+    private func rebuildRows() {
+        guard let layout else { rows = []; return }
+        let pendant = recordings.values.map { recording -> Row in
+            var row = Row(file: recording.file, start: recording.start, seconds: recording.seconds, fromCloud: false)
+            if let transcript = transcripts[recording.file] {
+                row.transcribed = true
+                row.speakers = transcript.personIDs
+                row.preview = transcript.lines.prefix(3).map(\.text).joined(separator: " ")
+            }
+            return row
         }
         let cloud = CloudState.load(from: layout.cloudStateURL).items.values.map {
-            Row(file: $0.file, start: $0.start, seconds: $0.seconds, from: "Cloud")
+            Row(file: $0.file, start: $0.start, seconds: $0.seconds, fromCloud: true,
+                preview: Self.title(ofCloudNote: $0.file), transcribed: true)
         }
         rows = (pendant + cloud).sorted { $0.start > $1.start }
+    }
+
+    /// A cloud note's title: its file name without the time it starts with.
+    static func title(ofCloudNote file: String) -> String {
+        let name = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+        guard let match = name.range(of: #"^\d{4}-\d\d-\d\d \d\d-\d\d-\d\d( \d+)? (?=\D)"#, options: .regularExpression) else { return name }
+        return String(name[match.upperBound...])
+    }
+
+    func cloudChanged() {
+        rebuildRows()
+    }
+
+    func setTranscribing(_ file: String?) {
+        transcribing = file
+    }
+
+    func setSpeechStatus(_ text: String?, problem: Bool = false) {
+        speechStatus = text
+        speechProblem = problem
+    }
+
+    func setTranscribe(_ on: Bool) {
+        settings.transcribe = on
+        if on { speech?.addBacklog() } else { speech?.stop() }
+    }
+
+    func transcribeAgain(_ file: String) {
+        speech?.add(file, first: true)
+    }
+
+    /// The speech helper is done with a recording: match its voices to
+    /// people, keep the transcript, and write the words into the note.
+    func didTranscribe(_ file: String, _ result: SpeechResult) {
+        transcribing = nil
+        guard let layout, recordings[file] != nil else { return }
+        transcripts[file] = Transcript(result, audio: file, people: &people)
+        try? people.save(to: layout.peopleURL)
+        write([file])
+        rebuildRows()
+    }
+
+    /// Saves these transcripts and writes their notes again.
+    private func write(_ files: Set<String>) {
+        guard let layout else { return }
+        for file in files {
+            guard var transcript = transcripts[file], let recording = recordings[file] else { continue }
+            do {
+                let note = layout.note(for: recording, transcript: transcript, people: people)
+                if let digest = try layout.write(note: note, for: recording, previous: transcript.noteDigest) {
+                    transcript.noteDigest = digest
+                } else {
+                    Log.write("note: \(file) was edited by hand; left as it is")
+                }
+                transcripts[file] = transcript
+                try transcript.save(to: layout.transcriptURL(for: file))
+            } catch {
+                Log.write("note: \(file): \(error)")
+            }
+        }
+    }
+
+    private func files(mentioning person: String) -> Set<String> {
+        Set(transcripts.filter { $0.value.voices.contains { $0.person == person } }.keys)
+    }
+
+    /// Everywhere `from` was heard, it was `into`.
+    private func replaceEverywhere(_ from: String, with into: String) -> Set<String> {
+        var touched = Set<String>()
+        for file in Array(transcripts.keys) {
+            if transcripts[file]?.replace(person: from, with: into) == true { touched.insert(file) }
+        }
+        return touched.union(files(mentioning: into))
+    }
+
+    private func savePeople(andWrite files: Set<String>) {
+        if let layout { try? people.save(to: layout.peopleURL) }
+        write(files)
+        rebuildRows()
+    }
+
+    /// Says who a voice in a recording is, by name. A name someone already
+    /// has means that person. A nameless voice given a new name keeps it
+    /// everywhere it was heard.
+    func assign(voice index: Int, in file: String, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, var transcript = transcripts[file], transcript.voices.indices.contains(index) else { return }
+        let current = transcript.voices[index].person
+        var touched: Set<String> = [file]
+        if let known = people.persons.first(where: { $0.name?.caseInsensitiveCompare(name) == .orderedSame }) {
+            let merged = transcript.assign(voice: index, to: known.id, people: &people)
+            transcripts[file] = transcript
+            if let merged { touched.formUnion(replaceEverywhere(merged.from, with: merged.into)) }
+            touched.formUnion(files(mentioning: known.id))
+        } else if let person = people[current], person.name == nil {
+            people.name(current, name)
+            transcript.voices[index].confirmed = true
+            transcripts[file] = transcript
+            touched.formUnion(files(mentioning: current))
+        } else {
+            let voice = transcript.voices[index]
+            transcript.voices[index].person = people.enroll(voice.print ?? [], seconds: voice.seconds, name: name,
+                                                             model: transcript.voiceModel)
+            transcript.voices[index].confirmed = true
+            transcripts[file] = transcript
+        }
+        Log.write("people: a voice in \(file) is \(name)")
+        savePeople(andWrite: touched)
+    }
+
+    /// Moves one line to another of the recording's voices.
+    func setVoice(ofLine line: Int, in file: String, to voice: Int) {
+        guard var transcript = transcripts[file], transcript.lines.indices.contains(line),
+              transcript.voices.indices.contains(voice) else { return }
+        transcript.lines[line].voice = voice
+        transcripts[file] = transcript
+        write([file])
+        rebuildRows()
+    }
+
+    func rename(person id: String, to name: String) {
+        let left = people.name(id, name)
+        savePeople(andWrite: left == id ? files(mentioning: id) : replaceEverywhere(id, with: left))
+    }
+
+    func merge(person id: String, into other: String) {
+        people.merge(id, into: other)
+        savePeople(andWrite: replaceEverywhere(id, with: other))
+    }
+
+    /// Forgets a person: their voice is no longer recognised, and what they
+    /// said is marked unknown.
+    func forget(person id: String) {
+        people.remove(id)
+        savePeople(andWrite: replaceEverywhere(id, with: ""))
+    }
+
+    /// How much someone has been heard: seconds of speech and in how many recordings.
+    func heard(_ id: String) -> (seconds: Double, recordings: [String]) {
+        var seconds = 0.0
+        var files: [String] = []
+        for (file, transcript) in transcripts {
+            let theirs = transcript.voices.filter { $0.person == id }.reduce(0) { $0 + $1.seconds }
+            if theirs > 0 {
+                seconds += theirs
+                files.append(file)
+            }
+        }
+        return (seconds, files.sorted(by: >))
     }
 
     // MARK: Omi's cloud
@@ -307,15 +572,27 @@ final class ImportController: ObservableObject {
     }
 
     #if DEBUG
-    /// For snapshots: shows what the settings say, starts nothing.
+    /// For snapshots: shows what is on disk and what the environment says,
+    /// starts nothing.
     func loadForSnapshot() {
-        reloadLedger()
+        let environment = ProcessInfo.processInfo.environment
+        reloadLibrary()
         refreshEngelbartStatus()
-        phoneStatus = ProcessInfo.processInfo.environment["OMI_IMPORT_STATUS"] ?? "Waiting for your phone"
+        mailboxStatus = environment["OMI_IMPORT_STATUS"] ?? "Up to date at 14:02"
         phoneCode = phoneCode ?? "0123456789ABCDEFGHJK"
-        if let status = ProcessInfo.processInfo.environment["OMI_IMPORT_CLOUD_STATUS"] {
+        if let status = environment["OMI_IMPORT_CLOUD_STATUS"] {
             cloudConnected = true
             cloudStatus = status
+        }
+        if environment["OMI_IMPORT_SAMPLE"] == "1" {
+            mailboxCounts = MailboxCounts(waiting: .init(items: 0, bytes: 0), kept: .init(items: 12, bytes: 148_000_000),
+                                          sending: .init(items: 0, bytes: 0))
+            pendant = PendantReport(at: Date().addingTimeInterval(-40), connected: true, name: "Omi", firmware: "3.0.24",
+                                    battery: 82, charging: false, muted: false, brightness: 40, gain: 6, tapMutes: true,
+                                    lastAudio: Date().addingTimeInterval(-95), onPhone: 1,
+                                    oldestOnPhone: Date().addingTimeInterval(-600))
+            transcribing = rows.first { !$0.transcribed && !$0.fromCloud }?.file
+            if transcribing != nil { speechStatus = "Transcribing 1 of 2" }
         }
     }
     #endif

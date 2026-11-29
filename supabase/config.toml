@@ -1,0 +1,7 @@
+# The mailbox between the phone and the Mac. `supabase link` says which
+# project this is; nothing here names one.
+project_id = "omi-macbook-import"
+
+# The function checks the mailbox token itself (see functions/mailbox).
+[functions.mailbox]
+verify_jwt = false

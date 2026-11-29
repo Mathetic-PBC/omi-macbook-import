@@ -1,49 +1,55 @@
 # omi-macbook-import
 
-Two apps that keep what an [Omi](https://github.com/BasedHardware/omi)
-pendant records on a Mac you own, with nobody's server in between.
+Two apps that put what an [Omi](https://github.com/BasedHardware/omi) pendant
+records on a Mac you own, as audio, a transcript and who said what, without
+Omi's app or Omi's cloud.
 
 - **Omi Relay**, on the iPhone, takes the audio off the pendant over
-  Bluetooth and sends each finished recording straight to the Mac.
-- **Omi Import**, on the Mac, is where recordings are kept: a folder you
-  choose, an audio file and a note for each, in
+  Bluetooth, controls the pendant, and leaves each finished recording,
+  encrypted, in a mailbox.
+- **Omi Import**, on the Mac, collects from the mailbox, keeps the recordings
+  in a folder you choose, transcribes them on the Mac, tells voices apart,
+  and lets you name them. The folder is in
   [Engelbart](https://github.com/Mathetic-PBC/engelbart-canvas)'s library by
   reference.
+- **The mailbox** is a small server you run: a Supabase project with one
+  function, two tables and a private bucket (`supabase/`). It holds a
+  recording only until the Mac has it, and can't read it.
 
-The Mac never talks to the pendant. The pendant gives each recording to one
-device only, so one device takes them, and that is the phone, which is
-carried with it.
+```
+pendant ──Bluetooth──▶ iPhone ──encrypted──▶ mailbox ──▶ Mac ──▶ folder ──▶ Engelbart
+                        Omi Relay            Supabase     Omi Import
+```
 
-- **Files.** Each recording is two files in a folder for its day: the audio,
-  as the pendant encoded it, in an Ogg Opus file (`.opus`, about 14 MB an
-  hour), and a short markdown note with when it started, how long it is and
-  a link to the audio.
-- **Phone to Mac.** The phone finds the Mac on the same Wi-Fi and sends over
-  a connection encrypted with a pairing code typed in once. A recording stays
-  on the phone until the Mac has confirmed it, then the phone's copy is
-  deleted.
-- **Omi's cloud.** What the official Omi app took off the pendant earlier is
-  in Omi's cloud. With a developer key, each of those conversations is copied
-  into the same folder as a markdown note: title, summary, action items and
-  the transcript with speakers. The cloud is checked when the Mac starts or
-  wakes and every half hour.
-- **Engelbart.** If Engelbart is on the Mac, setup asks whether to add the
-  folder to its library. It is added once, as a folder, by reference:
-  Engelbart lists what is in it live, so every later recording is in reach
-  from the `@` menu and nothing is copied into Engelbart.
+What ends up in the folder, for each recording:
+
+    Omi/
+      2026-11-23/
+        2026-11-23 14-05-12.opus    the audio, as the pendant encoded it
+        2026-11-23 14-05-12.md      when, how long, who spoke, and what was said
+      .omi-import/                  the list of what is held, transcripts, voices
+
+The note is what Engelbart reads. Every line of its transcript has the
+speaker's name and the time of day, and it is written again whenever a voice
+is given a name.
 
 ## Install
 
-Needs macOS 14 or later, Xcode, and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
-(`brew install xcodegen`). The phone app needs iOS 17 and an Apple developer
-team.
+Needs macOS 14 or later, Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+(`brew install xcodegen`) and the [Supabase CLI](https://supabase.com/docs/guides/cli)
+(`brew install supabase/tap/supabase`). The phone app needs iOS 17 and an
+Apple developer team.
+
+**The mailbox.** Make a Supabase project, then from this folder:
+
+    supabase link --project-ref <your project>
+    make mailbox
 
 **The Mac app**
 
     make install
 
-builds it, copies it to `/Applications/OmiImport.app` and opens it. A
-waveform appears in the menu bar and the setup window opens.
+builds it, copies it to `/Applications/OmiImport.app` and opens it.
 
 **The phone app**
 
@@ -52,154 +58,150 @@ waveform appears in the menu bar and the setup window opens.
 
 `xcrun devicectl list devices` gives the name for `DEVICE`. `make testflight`
 archives the app and uploads it; the app has to exist in App Store Connect
-first, with the bundle identifier `com.mathetic.OmiRelay`, and Xcode has to
-be signed in to the team. The first signed build registers that identifier
-with the team.
+first, with the bundle identifier `com.mathetic.OmiRelay`. The first signed
+build registers that identifier with the team.
 
 ## Set up
 
-On the Mac:
+On the Mac, in Setup:
 
-1. **Choose a folder.** **Choose…** picks one, **New Folder…** makes one,
-   called `Omi` unless you rename it. Both start in `~/personal` when there
-   is one, else in the home folder.
-2. **Engelbart.** When Engelbart is installed, the app asks whether to add
-   the folder to its library. Engelbart keeps its library in a database that
-   only one program may have open, so the folder is added while Engelbart is
-   closed: at once if it is, otherwise the next time it quits, or straight
-   away with **Quit Engelbart and Add**, which opens it again afterwards.
-3. **Your phone.** Setup shows a pairing code. macOS may ask once whether
-   Omi Import may find devices on the local network, and the firewall
-   whether it may accept connections; both need a yes.
-4. **Omi's cloud** (optional). Make a key at [app.omi.me/developers](https://app.omi.me/developers)
-   with the `conversations:read` scope, paste it in and click **Connect**.
-   The key is kept in the login keychain. The first check walks the whole
-   history; Omi allows 25 transcript requests an hour, so a long history
-   comes in over a few hours.
-5. **Open at login,** so the Mac is listening whenever it is on.
+1. **Folder.** Choose one or make one, called `Omi` unless you rename it.
+   When Engelbart is installed the app asks whether to add the folder to its
+   library.
+2. **Phone.** Type the mailbox's address (the project's
+   `https://….supabase.co`). A QR code appears.
 
 On the phone:
 
 1. Remove the official Omi app, or sign out of it. Left running, it takes
    recordings off the pendant too, and those never reach the Mac.
-2. Open Omi Relay with the pendant on and nearby, and allow Bluetooth. The
-   first Omi found is remembered; swipe its row to forget it.
-3. Type the Mac's pairing code and allow Local Network access.
-4. Optional: the Mac's address for when the two aren't on one network, such
-   as its name on a VPN you run. Without it, recordings wait on the phone
-   until the Mac is on the same Wi-Fi.
+2. Open Omi Relay with the pendant on and nearby, and allow Bluetooth.
+3. Scan the Mac's code. (Or **Copy Link** on the Mac and **Paste the Link**
+   on the phone.)
+
+That is all. Recordings arrive in the Mac app's Recordings by themselves,
+and their transcripts follow.
+
+## Using it
+
+**Naming voices.** A recording's voices show as chips above its transcript.
+One the app hasn't met is "Voice 3" and is tinted. Click it and type a name:
+that voice is that person in every recording, past and future. People lists
+everyone, with samples to listen to, and lets you fold two into one. A line
+given to the wrong voice: right-click it.
+
+**The pendant.** On the phone: recording or muted, battery, the light, the
+microphone, a buzz to find it. One tap on the pendant mutes, one more
+unmutes; it buzzes long for muted and short for recording. The Mac's Pendant
+page shows the same and can change the same; a change made there reaches the
+pendant the next time the phone looks in the mailbox, within about a minute.
+
+**Cloud copies.** A recording is deleted from the mailbox once it is on the
+Mac. Setup has a switch to leave them there instead, and a button to delete
+the ones left.
 
 ## How it works
 
-**Taking audio off the pendant.** The phone stays connected to the pendant.
-On connecting it copies what the pendant stored while the phone was away, a
-window at a time: each window is written to a journal and synced to disk
-before the pendant is told it may free it. It asks again every five minutes.
-What happens in between depends on the firmware. Before 3.0.24 a pendant
-stores nothing while something is connected to it, so the phone listens
-live and keeps what it hears. From 3.0.24 it stores while connected, and
-everything comes from storage. [docs/protocol.md](docs/protocol.md) has the
-protocol and where each part was read from.
+**Taking audio off the pendant.** The phone stays connected. On connecting
+it copies what the pendant stored while the phone was away, a window at a
+time, each window on the phone's disk before the pendant is told it may free
+it, and asks again every five minutes. Firmware before 3.0.24 stores nothing
+while connected, so it is listened to live; from 3.0.24 everything comes
+from storage. A recording ends where the audio stops for more than a minute.
+[docs/protocol.md](docs/protocol.md) has the pendant's protocol, the
+mailbox's, and where each part was read from.
 
 **In the background.** iOS runs a backgrounded app only when Bluetooth has
 something for it. The pendant reports its battery every five seconds while
-connected, which is enough to keep the phone app finishing recordings and
-sending them. If iOS closes the app, it starts it again when the pendant
-next has something to say. Swiping the app away stops that until it is
-opened again; the pendant keeps recording to its own storage meanwhile.
+connected, which keeps the phone app finishing recordings; the uploads
+themselves are handed to iOS, which carries on with them while the app is
+suspended. Swiping the app away stops all of it until it is opened again;
+the pendant keeps recording to its own storage meanwhile, about a day and a
+half.
 
-**Recordings.** The pendant stores one unbroken run of audio with a time on
-every 444 bytes, and its microphone sleeps through silence. A recording ends
-where the times jump by more than a minute, which is the official app's
-rule. A recording is written once it has been quiet for a minute.
+**The mailbox.** The Mac makes a pairing code. The phone and the Mac each
+derive two things from it: a token that lets them into the mailbox, and a
+key that encrypts what goes in. The server sees the token's hash and
+encrypted files. The phone deletes its copy when the mailbox confirms it has
+the whole recording; the Mac checks the recording against its hash, files
+it, and only then tells the mailbox to delete it. The Mac looks once a
+minute while it is awake.
 
-**Phone to Mac.** The Mac listens on port 47843 and announces itself over
-Bonjour as `_omi-import._tcp`. For each recording the phone says what it is
-(start, length, size, SHA-256), the Mac answers "send it" or "I have that
-one", the phone sends the bytes, and the Mac checks the hash, puts the file
-in place, syncs it to disk and replies with a receipt. Only then does the
-phone delete its copy. The connection is TLS keyed by the pairing code, so
-a device without the code can neither send nor read.
+**Transcribing.** On the Mac, with [FluidAudio](https://github.com/FluidInference/FluidAudio):
+Parakeet for the words, its diarizer for who spoke when, and one voiceprint
+per speaker. Nothing is sent anywhere. The models never load into the app
+itself: it starts a helper (`OmiImport --transcribe`), hands it recordings
+one at a time, and the helper exits when there are no more.
+[docs/speech.md](docs/speech.md) has what was measured.
 
-    Omi/
-      2026-11-23/
-        2026-11-23 14-05-12.opus    the audio, as the pendant encoded it
-        2026-11-23 14-05-12.md      when, how long, a link to the audio
-      .omi-import/                  the list of what is held
+**Voices.** A voice in a new recording is compared with everyone known. Close
+enough, it is that person; otherwise it is someone new, unless it spoke for
+only a few seconds, in which case it is marked Unknown and nobody is
+enrolled. Naming a voice, or correcting a guess, teaches the person's
+voiceprint.
 
-**Omi's cloud.** The Developer API's `GET /v1/dev/user/conversations` gives
-conversations newest first, with transcripts on request. The app walks back
-through them a page at a time, each page starting at the oldest
-conversation of the one before, and saves where it got to after every page.
-After that, each check looks again at the last day, since a conversation
-appears once Omi has processed it and its summary and speaker names can
-change for a while. A conversation is one note, named for when it began and
-its title, and is written again only when the cloud's copy changed and the
-note is still as the app wrote it: a note you wrote in is left alone, and
-one you deleted stays deleted. The API gives no audio.
+**Omi's cloud.** What the official app took earlier is in Omi's cloud. With
+a developer key (Setup, Omi's cloud) each of those conversations is copied
+into the same folder as a note with its transcript. The API gives no audio.
 
-    Omi/
-      2026-11-22/
-        2026-11-22 18-30-05 Dinner plans.md
+**Engelbart.** The app adds one row to Engelbart's library, of type
+`folder`, pointing at the import folder, while Engelbart is closed. Engelbart
+lists what is in it live.
 
-**The clock.** The pendant has no clock of its own and the phone is the
-only thing that sets it. After the pendant restarts away from the phone its
-times run early by however long it was off. The phone measures that on
-connecting, sets the clock, and corrects the times of what was recorded in
-between. A recording whose time was corrected, or couldn't be, says so in
-its note.
+## Firmware
 
-**Engelbart.** Engelbart's library is a table with one row per item, in a
-PGlite database at `~/.engelbart/library.pglite`. The app adds one row, of
-type `folder`, pointing at the import folder, using the copy of PGlite
-inside Engelbart.app. It checks first whether any process has the database
-open, and refuses if one does. Engelbart doesn't list audio files, which
-is what the markdown note beside each recording is for. Engelbart lists
-folders only inside the home folder; setup says so if the chosen folder is
-elsewhere.
+`firmware/` holds a patch for the pendant's own firmware: one tap mutes on
+the pendant itself, with no phone, and the light is blue for recording and
+red for muted. [firmware/README.md](firmware/README.md) has what it changes,
+how it is built and installed, and how to go back.
 
 ## Limits
 
 - Neither app has met a real pendant or a real iPhone. The pendant side was
-  written from the firmware's source and tested against a simulated
-  pendant; the phone-to-Mac transfer was tested between two processes on
-  one Mac; the phone app was run in the iOS simulator, which has no
-  Bluetooth.
-- Firmware 3.0.20 or later for stored audio. On firmware before 3.0.24 the
-  pendant frees audio as it sends it, so a connection that drops mid-copy
-  loses the couple of seconds that were in the air, and audio heard live
-  that the radio drops is gone. The phone's log counts the second.
-- Audio from the pendant comes with no transcript and no speaker names:
-  with the official app out of the way, nothing is transcribing it yet.
-  Conversations from Omi's cloud come with a transcript and no audio.
-- The phone sends only while iOS lets it run, and only when it can reach
-  the Mac. Until then recordings wait on the phone.
-- The pairing code is the only key. Traffic recorded today can be read by
-  someone who gets the code later; **New Code…** on the Mac replaces it.
-- The cloud side was tested against a stand-in server written from the
-  API's documentation and the backend's source, not against Omi's own.
+  written from the firmware's source and tested against a simulated pendant.
+  The mailbox was tested for real: the phone app in the iOS simulator
+  uploading, the Mac app collecting. The simulator has no Bluetooth.
+- Transcription was measured on meeting audio put through the pendant's
+  codec, not on a pendant worn on a chest. Expect it to be worse there.
+- The pairing code is the only key. Someone who copies the mailbox and later
+  learns the code can read what was in it; **New Code…** on the Mac replaces
+  it.
+- A note you edit by hand is left alone from then on, so later name changes
+  don't reach it.
+- Firmware 3.0.20 or later for stored audio. Mute, the light and the
+  microphone setting need firmware that has them; the app shows only what
+  the pendant offers.
 
 ## Develop
 
-    make test     # the Core package's tests
-    make debug    # a debug build of the Mac app, with its own bundle identifier
-    make phone    # compiles the phone app for a device, unsigned
+    make test      # the Core package's tests
+    make debug     # a debug build of the Mac app, with its own bundle identifier
+    make phone     # compiles the phone app for a device, unsigned
+    make mailbox   # applies supabase/migrations and deploys the function
 
 `Core/` is a Swift package both apps use: the pendant's protocol, the
-journal, recordings, the phone-to-Mac transfer and the cloud walk.
+journal, recordings, the mailbox and its encryption, transcripts and people.
+`Speech/` is the Mac-only package that decodes Opus and runs the models.
 
 A debug build of the Mac app refuses to run without `OMI_IMPORT_HOME`, a
 folder of its own for settings, so it never touches the installed app's.
-With `OMI_IMPORT_HEADLESS=1 OMI_IMPORT_SNAPSHOT=/path/to.png` it draws the
-settings window into a PNG without showing anything on screen and quits. It
-listens for a phone only when `OMI_IMPORT_PAIRING` and `OMI_IMPORT_PORT` are
-set, and never announces itself. `OMI_HANDOFF_ENDPOINT=host:port` and
-`OMI_HANDOFF_CODE` make the `testAgainstARunningMac` test send a recording
-to it as the phone would.
+`OMI_IMPORT_HEADLESS=1` keeps it off the screen;
+`OMI_IMPORT_SNAPSHOT=/path/to.png` draws the window into a PNG and quits
+(`OMI_IMPORT_PANE=recordings|people|pendant|setup`). `OMI_IMPORT_PAIRING` is
+its pairing code, `OMI_IMPORT_SPEECH=fake` swaps the models for canned text.
+
+`OMI_MAILBOX_URL` and `OMI_MAILBOX_CODE` make the `testAgainstTheRealMailbox`
+test run against a real mailbox; with `OMI_MAILBOX_ONLY=send` it plays the
+phone and stops, for a running Mac app to collect.
 
 A debug build of the phone app started with `OMI_RELAY_SAMPLE=1` shows a
-filled-in screen and touches nothing.
+filled-in screen and touches nothing. `OMI_RELAY_PAIR=<link>` pairs it and
+`OMI_RELAY_FIXTURE=1` plants a recording, to watch one go to the mailbox
+from the simulator. Build for the simulator signed (`CODE_SIGN_IDENTITY=-`):
+iOS refuses background uploads from an unsigned app.
 
 ## License
 
-MIT
+MIT. One test file, `Speech/Tests/OpusAudioTests/Fixtures/pendant-6s.opus`,
+is six seconds of the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/)
+(CC BY 4.0), re-encoded the way the pendant encodes.

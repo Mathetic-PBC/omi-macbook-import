@@ -1,6 +1,6 @@
-# Signing with a real identity keeps the keychain items and the Local Network
-# permission across rebuilds. With none on the machine the build is ad-hoc
-# signed, and macOS asks again after each install.
+# Signing with a real identity keeps the keychain items across rebuilds. With
+# none on the machine the build is ad-hoc signed, and macOS asks for the
+# keychain again after each install.
 IDENTITY ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $$2; exit}')
 ifeq ($(strip $(IDENTITY)),)
 IDENTITY := -
@@ -21,7 +21,7 @@ PHONE := xcodebuild -project OmiImport.xcodeproj -scheme OmiRelay -derivedDataPa
 PHONE_APP := $(BUILD)/Build/Products/Release-iphoneos/OmiRelay.app
 ARCHIVE := $(BUILD)/OmiRelay.xcarchive
 
-.PHONY: project build debug test install uninstall clean phone phone-install testflight
+.PHONY: project build debug test install uninstall clean phone phone-install testflight mailbox
 
 project:
 	xcodegen generate --quiet
@@ -62,6 +62,12 @@ phone-install: project
 testflight: project
 	$(PHONE) -configuration Release -destination 'generic/platform=iOS' -archivePath $(ARCHIVE) DEVELOPMENT_TEAM=$(TEAM) -allowProvisioningUpdates archive
 	xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportOptionsPlist Phone/ExportOptions.plist -exportPath $(BUILD)/OmiRelay-export -allowProvisioningUpdates
+
+# Creates the mailbox's tables and deploys its function to the Supabase
+# project this folder is linked to (`supabase link --project-ref …`).
+mailbox:
+	supabase db push
+	supabase functions deploy mailbox --no-verify-jwt --use-api
 
 uninstall:
 	-pkill -x OmiImport

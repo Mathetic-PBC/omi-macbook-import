@@ -8,6 +8,9 @@ options:
 packages:
   OmiImportCore:
     path: Core
+  # Mac only: Opus decoding and the speech models.
+  OmiSpeech:
+    path: Speech
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -23,6 +26,10 @@ targets:
         buildPhase: resources
     dependencies:
       - package: OmiImportCore
+      - package: OmiSpeech
+        product: OmiSpeech
+      - package: OmiSpeech
+        product: OpusAudio
     info:
       path: App/Info.plist
       properties:
@@ -31,9 +38,6 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.productivity
-        NSLocalNetworkUsageDescription: Omi Import lets Omi Relay on your iPhone find this Mac to send it recordings.
-        NSBonjourServices:
-          - _omi-import._tcp
         NSHumanReadableCopyright: Copyright © 2026 Mathetic PBC
     settings:
       base:
@@ -51,7 +55,7 @@ targets:
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: com.mathetic.OmiImport.debug
 
-  # The phone app: takes recordings off the pendant and hands them to the Mac.
+  # The phone app: takes recordings off the pendant and leaves them in the mailbox for the Mac.
   OmiRelay:
     type: application
     platform: iOS
@@ -74,10 +78,8 @@ targets:
         UIBackgroundModes:
           - bluetooth-central
         NSBluetoothAlwaysUsageDescription: Omi Relay connects to your Omi pendant over Bluetooth to take the recordings it has stored.
-        NSLocalNetworkUsageDescription: Omi Relay finds your Mac on this network to send it your recordings.
-        NSBonjourServices:
-          - _omi-import._tcp
-        # Only the encryption iOS itself provides.
+        NSCameraUsageDescription: Omi Relay uses the camera once, to scan the pairing code your Mac shows.
+        # Only the encryption iOS itself provides: TLS and CryptoKit.
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: Copyright © 2026 Mathetic PBC
     settings:

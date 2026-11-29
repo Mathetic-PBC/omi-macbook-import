@@ -75,7 +75,7 @@ final class CloudLink {
     private func finished(_ outcome: Result<CloudSync.Summary, Error>, layout: RecordingLayout) {
         running = false
         guard let controller else { return }
-        controller.reloadLedger()
+        controller.cloudChanged()
         let count = CloudState.load(from: layout.cloudStateURL).items.count
         let copied = "\(count) conversation\(count == 1 ? "" : "s") copied"
         func later(_ seconds: TimeInterval) -> String {

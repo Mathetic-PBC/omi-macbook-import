@@ -24,7 +24,42 @@ enum OmiGATT {
     /// connected, which is also what keeps this app awake in the background.
     static let batteryLevel = CBUUID(string: "2A19")
 
-    static let services = [audioService, storageService, timeService, deviceInformation, batteryService]
+    static let settingsService = omi("19B10010")
+    /// The light, 0 to 100. One byte, read and write.
+    static let brightness = omi("19B10011")
+    /// The microphone's gain, 0 to 8. One byte, read and write.
+    static let gain = omi("19B10012")
+    /// One byte, 1 while charging. Read and notify.
+    static let charging = omi("19B10013")
+    /// One byte, 1 while muted: nothing is stored or sent. Read and write.
+    /// The pendant keeps it across restarts. Newer firmware only.
+    static let mute = omi("19B10015")
+    static let buttonService = CBUUID(string: "23BA7924-0000-1000-7450-346EAC492E92")
+    /// Notifies two 32-bit numbers; the first is 1 for a tap, 2 for a double
+    /// tap, 3 for a long press, 4 pressed, 5 released.
+    static let button = CBUUID(string: "23BA7925-0000-1000-7450-346EAC492E92")
+    static let hapticService = CBUUID(string: "CAB1AB95-2EA5-4F4D-BB56-874B72CFC984")
+    /// Write 1, 2 or 3 for a buzz of 100, 300 or 500 ms.
+    static let haptic = CBUUID(string: "CAB1AB96-2EA5-4F4D-BB56-874B72CFC984")
+
+    static let services = [audioService, storageService, timeService, deviceInformation, batteryService,
+                           settingsService, buttonService, hapticService]
+}
+
+/// The pendant's settings as last read from it.
+struct PendantSettings: Equatable {
+    var firmware: String?
+    var charging: Bool?
+    /// Nil when this pendant can't be muted at all.
+    var muted: Bool?
+    /// True when the mute is the pendant's own. False when the firmware has
+    /// none and the phone is discarding what it hears instead, which only
+    /// holds while the phone is connected.
+    var muteIsOnPendant = false
+    var brightness: Int?
+    var gain: Int?
+    /// When audio last came off the pendant.
+    var lastAudio: Date?
 }
 
 /// The Bluetooth side: finding the pendant, staying connected to it, and
@@ -90,6 +125,19 @@ final class PendantLink: NSObject {
     private var lastLiveFlush = Date()
     private var lastAssemble = Date()
 
+    // Settings.
+    private var settings = PendantSettings()
+    private var told = PendantSettings()
+    /// One tap on the pendant mutes and unmutes.
+    private var tapMutes = UserDefaults.standard.object(forKey: "tapMutes") as? Bool ?? true
+    /// Muted here, on the phone, for firmware that can't mute itself.
+    private var phoneMuted = false
+    private var lastSettingsRead = Date.distantPast
+    /// A tap came in and the mute is being read to see who should act on it;
+    /// `tapWaiting` is what the mute was before.
+    private var awaitingTap = false
+    private var tapWaiting: Bool?
+
     init(relay: Relay, layout: RecordingLayout) {
         self.relay = relay
         self.layout = layout
@@ -131,6 +179,112 @@ final class PendantLink: NSObject {
             self.connecting = false
             self.characteristics = [:]
             self.queue.asyncAfter(deadline: .now() + 1) { self.connectOrScan() }
+        }
+    }
+
+    // MARK: Settings, from the app (any queue)
+
+    func setMuted(_ muted: Bool) {
+        queue.async { self.mute(muted, buzz: false) }
+    }
+
+    func setBrightness(_ value: Int) {
+        queue.async { self.write(UInt8(max(0, min(100, value))), to: OmiGATT.brightness) { self.settings.brightness = Int($0) } }
+    }
+
+    func setGain(_ value: Int) {
+        queue.async { self.write(UInt8(max(0, min(8, value))), to: OmiGATT.gain) { self.settings.gain = Int($0) } }
+    }
+
+    func setTapMutes(_ on: Bool) {
+        queue.async {
+            self.tapMutes = on
+            UserDefaults.standard.set(on, forKey: "tapMutes")
+        }
+    }
+
+    /// A short buzz, to find the pendant or check it is listening.
+    func buzz() {
+        queue.async { self.write(1, to: OmiGATT.haptic) { _ in } }
+    }
+
+    private func write(_ byte: UInt8, to uuid: CBUUID, then: (UInt8) -> Void) {
+        guard let peripheral, peripheral.state == .connected, let characteristic = characteristics[uuid] else { return }
+        peripheral.writeValue(Data([byte]), for: characteristic, type: .withResponse)
+        then(byte)
+        tellSettings()
+    }
+
+    /// Mutes or unmutes. On the pendant when its firmware can; otherwise by
+    /// dropping what it sends, which works only on firmware that sends
+    /// everything live while connected.
+    private func mute(_ muted: Bool, buzz: Bool) {
+        guard peripheral?.state == .connected else { return }
+        if characteristics[OmiGATT.mute] != nil {
+            write(muted ? 1 : 0, to: OmiGATT.mute) { self.settings.muted = $0 != 0 }
+        } else if liveOn {
+            if muted, !phoneMuted { flushLive(all: true) }
+            phoneMuted = muted
+            settings.muted = muted
+            tellSettings()
+        } else {
+            return
+        }
+        Log.write(muted ? "muted" : "unmuted")
+        // A long buzz for muted, a short one for recording again.
+        if buzz { write(muted ? 2 : 1, to: OmiGATT.haptic) { _ in } }
+    }
+
+    /// The pendant's button. A tap toggles mute when that is switched on.
+    private func pressed(_ value: Data) {
+        let bytes = [UInt8](value.prefix(4))
+        guard bytes.count == 4 else { return }
+        let kind = bytes.enumerated().reduce(UInt32(0)) { $0 | UInt32($1.element) << (8 * $1.offset) }
+        guard kind == 1 else { return }
+        if let characteristic = characteristics[OmiGATT.mute], let peripheral {
+            // Firmware that mutes on a tap by itself (this repo's
+            // `firmware/`) has done so before it says "tap". So ask what the
+            // mute is now: changed means the pendant did it, the same means
+            // it is the phone's to do.
+            tapWaiting = settings.muted
+            awaitingTap = true
+            peripheral.readValue(for: characteristic)
+        } else if tapMutes, let muted = settings.muted {
+            mute(!muted, buzz: true)
+        }
+    }
+
+    /// The mute as read just after a tap.
+    private func afterTap(_ muted: Bool) {
+        awaitingTap = false
+        if let before = tapWaiting, before != muted {
+            Log.write(muted ? "muted on the pendant" : "unmuted on the pendant")
+        } else if tapMutes {
+            mute(!muted, buzz: true)
+        }
+    }
+
+    private func readSettings() {
+        guard let peripheral, peripheral.state == .connected else { return }
+        lastSettingsRead = Date()
+        for uuid in [OmiGATT.mute, OmiGATT.brightness, OmiGATT.gain, OmiGATT.charging] {
+            if let characteristic = characteristics[uuid] { peripheral.readValue(for: characteristic) }
+        }
+    }
+
+    /// Passes the settings on when they changed.
+    private func tellSettings() {
+        guard settings != told else { return }
+        told = settings
+        let settings = settings, connected = peripheral?.state == .connected
+        DispatchQueue.main.async { self.relay?.setPendant(settings, connected: connected) }
+    }
+
+    private func heardAudio() {
+        // Often enough to show it is alive, not on every packet.
+        if settings.lastAudio.map({ Date().timeIntervalSince($0) > 10 }) ?? true {
+            settings.lastAudio = Date()
+            tellSettings()
         }
     }
 
@@ -205,7 +359,7 @@ final class PendantLink: NSObject {
         copyDone = false
         storageNotifying = false
         characteristics = [:]
-        status("Connected to \(name)")
+        status("Connected")
         peripheral.discoverServices(OmiGATT.services)
     }
 
@@ -235,6 +389,16 @@ final class PendantLink: NSObject {
             peripheral.setNotifyValue(true, for: level)
             peripheral.readValue(for: level)
         }
+        if let button = characteristics[OmiGATT.button] { peripheral.setNotifyValue(true, for: button) }
+        if let charging = characteristics[OmiGATT.charging] { peripheral.setNotifyValue(true, for: charging) }
+        phoneMuted = false
+        settings.muted = nil
+        settings.muteIsOnPendant = characteristics[OmiGATT.mute] != nil
+        // Firmware with no mute of its own can still be muted from here
+        // while it sends everything live.
+        if !settings.muteIsOnPendant, liveOn { settings.muted = false }
+        readSettings()
+        tellSettings()
         guard let storage = characteristics[OmiGATT.storageData] else {
             // Firmware before 3.0.20 keeps nothing to copy. What it sends
             // live is all there is.
@@ -307,11 +471,17 @@ final class PendantLink: NSObject {
                 peripheral?.setNotifyValue(false, for: audio)
                 flushLive(all: true)
                 liveOn = false
+                if !settings.muteIsOnPendant {
+                    phoneMuted = false
+                    settings.muted = nil
+                    tellSettings()
+                }
             }
             if let ringKey {
                 setClock(boundary: info.writeSeq, journal: RecordJournal(folder: layout.stateFolder, key: ringKey))
             }
         case .progress(let done, let total):
+            heardAudio()
             progress(total > 0 ? min(1, Double(done) / Double(total)) : nil)
             status("Copying \(formatBytes(done * PendantRecord.size)) of \(formatBytes(total * PendantRecord.size))")
         case .caughtUp(let copied):
@@ -358,7 +528,7 @@ final class PendantLink: NSObject {
         if let problem {
             status("\(problem) Trying again shortly.")
         } else {
-            status(liveOn ? "Connected. Listening." : "Connected. Up to date.")
+            status(liveOn ? "Listening" : "Up to date")
         }
     }
 
@@ -371,6 +541,14 @@ final class PendantLink: NSObject {
         if liveHeard > 0 { Log.write("live audio: \(liveHeard) notifications heard, \(liveLost) never arrived") }
         liveLost = 0
         liveHeard = 0
+        // A mute held on the phone ends with the connection: the pendant
+        // never knew, and stores again by itself.
+        if !settings.muteIsOnPendant {
+            phoneMuted = false
+            settings.muted = nil
+        }
+        told = PendantSettings()
+        tellSettings()
     }
 
     private func assemble() {
@@ -411,6 +589,9 @@ final class PendantLink: NSObject {
             lastLiveIndex = index
         }
         liveHeard += 1
+        // Muted on the phone: heard, and let go.
+        guard !phoneMuted else { return }
+        heardAudio()
         liveBuffer += packer.receive(notification, at: Date())
     }
 
@@ -447,6 +628,8 @@ final class PendantLink: NSObject {
             }
         }
         if session == nil, peripheral?.state == .connected { startCopyIfReady() }
+        // The pendant's own button may have changed its mute; it doesn't say.
+        if peripheral?.state == .connected, now.timeIntervalSince(lastSettingsRead) >= 30 { readSettings() }
         if let session, !session.isFinished, now.timeIntervalSince(session.lastActivity) > session.patience {
             Log.write("the pendant went quiet")
             session.timedOut()
@@ -564,12 +747,33 @@ extension PendantLink: CBPeripheralDelegate {
         case OmiGATT.firmwareRevision:
             firmware = String(decoding: value, as: UTF8.self).trimmingCharacters(in: .controlCharacters.union(.whitespaces))
             Log.write("firmware \(firmware ?? "?")")
+            settings.firmware = firmware
+            tellSettings()
+        case OmiGATT.button:
+            pressed(value)
+        case OmiGATT.mute:
+            let muted = value.first.map { $0 != 0 }
+            settings.muted = muted
+            tellSettings()
+            if awaitingTap, let muted { afterTap(muted) }
+        case OmiGATT.brightness:
+            settings.brightness = value.first.map(Int.init)
+            tellSettings()
+        case OmiGATT.gain:
+            settings.gain = value.first.map(Int.init)
+            tellSettings()
+        case OmiGATT.charging:
+            settings.charging = value.first.map { $0 != 0 }
+            tellSettings()
         default:
             break
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        if let error { Log.write("write to \(characteristic.uuid) failed: \(error.localizedDescription)") }
+        guard let error else { return }
+        Log.write("write to \(characteristic.uuid) failed: \(error.localizedDescription)")
+        // What was shown as set may not be: ask the pendant.
+        if characteristic.service?.uuid == OmiGATT.settingsService { readSettings() }
     }
 }
