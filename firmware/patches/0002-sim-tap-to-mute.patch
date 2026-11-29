@@ -1,0 +1,560 @@
+diff --git a/omi/firmware/omi/sim/Kconfig b/omi/firmware/omi/sim/Kconfig
+index 7359b9f..f5aee96 100644
+--- a/omi/firmware/omi/sim/Kconfig
++++ b/omi/firmware/omi/sim/Kconfig
+@@ -13,6 +13,13 @@ config OMI_SIM_FORCE_SAFE_MODE
+ config OMI_SIM_FINISH_DFU
+     bool "Deliver synthetic completed-upload callback in safe feed loop"
+     default n
++config OMI_SIM_CLOCK_SET
++    bool "Start with the clock set, as after a phone connected (steady status LED)"
++    default n
++config OMI_SIM_BATTERY_PERCENT
++    int "Battery level the stub reports"
++    range 0 100
++    default 75
+ 
+ # BT is disabled; supply only the version string used by app-owned bootstate.
+ config BT_DIS_FW_REV_STR
+diff --git a/omi/firmware/omi/sim/builds/clock-set-charged.conf b/omi/firmware/omi/sim/builds/clock-set-charged.conf
+new file mode 100644
+index 0000000..f44ccf0
+--- /dev/null
++++ b/omi/firmware/omi/sim/builds/clock-set-charged.conf
+@@ -0,0 +1,3 @@
++# Tap-to-mute LED scenarios: clock set and battery full.
++CONFIG_OMI_SIM_CLOCK_SET=y
++CONFIG_OMI_SIM_BATTERY_PERCENT=100
+diff --git a/omi/firmware/omi/sim/builds/clock-set.conf b/omi/firmware/omi/sim/builds/clock-set.conf
+new file mode 100644
+index 0000000..cc0846e
+--- /dev/null
++++ b/omi/firmware/omi/sim/builds/clock-set.conf
+@@ -0,0 +1,2 @@
++# Tap-to-mute LED scenarios: the clock is set, so the status LED does not blink.
++CONFIG_OMI_SIM_CLOCK_SET=y
+diff --git a/omi/firmware/omi/sim/fuzz.py b/omi/firmware/omi/sim/fuzz.py
+index 0715061..9bcf8ce 100644
+--- a/omi/firmware/omi/sim/fuzz.py
++++ b/omi/firmware/omi/sim/fuzz.py
+@@ -16,7 +16,7 @@ FUZZ_INVARIANTS = [
+     "no-stuck-safe",
+     "manual-entry-needs-charger",
+     "manual-entry-needs-10s-hold",
+-    "mute-follows-app",
++    "mute-follows-requests",  # tap-to-mute: a single tap is a mute request too
+     "mute-blocks-capture",
+     "poweroff-waits-release",
+     "critical-battery-respects-charger",
+diff --git a/omi/firmware/omi/sim/power_model.py b/omi/firmware/omi/sim/power_model.py
+index c512741..9feeb0a 100644
+--- a/omi/firmware/omi/sim/power_model.py
++++ b/omi/firmware/omi/sim/power_model.py
+@@ -417,6 +417,29 @@ def inv_mute_follows_app(boots, outcome):
+     return out
+ 
+ 
++MUTE_REQUEST = re.compile(r"single tap detected|^SIM: app writes mute=(\d) \(rc=-?\d+\)", re.M)
++
++
++def inv_mute_follows_requests(boots, outcome):
++    """Tap-to-mute. The saved mute is the app's last delivered write, flipped
++    once by every single tap since. Nothing else (double taps, holds, power
++    cycles, resets, panics) may change it. Chains with injected settings faults
++    are left to their named scenarios."""
++    if outcome.get("faults"):
++        return []
++    expected = 0
++    out = []
++    for boot in boots:
++        for match in MUTE_REQUEST.finditer(boot.get("log", "")):
++            expected = expected ^ 1 if match.group(1) is None else int(match.group(1))
++        state = boot["state"]
++        if state.get("safe") or "muted" not in state or not _settings_applied(boot):
++            continue
++        if state["muted"] != expected:
++            out.append(f"boot {boot['index']}: muted={state['muted']}, want {expected} from the taps and app writes")
++    return out
++
++
+ def inv_capture_after_settings(boots, outcome):
+     """The microphone starts only after the persisted mute was applied, so the
+     fail-closed default can never be the only thing standing between a muted
+@@ -480,6 +503,7 @@ INVARIANTS = {
+     "no-watchdog": inv_no_watchdog_in_healthy_boot,
+     "manual-entry-needs-10s-hold": inv_manual_entry_needs_10s_hold,
+     "mute-follows-app": inv_mute_follows_app,
++    "mute-follows-requests": inv_mute_follows_requests,
+     "critical-battery-respects-charger": inv_critical_battery_respects_charger,
+     "sd-mount-attempts-bounded": inv_sd_mount_attempts_bounded,
+     "capture-after-settings": inv_capture_after_settings,
+diff --git a/omi/firmware/omi/sim/scenarios/button/medium-press-does-not-mute.yaml b/omi/firmware/omi/sim/scenarios/button/medium-press-does-not-mute.yaml
+new file mode 100644
+index 0000000..744da41
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/button/medium-press-does-not-mute.yaml
+@@ -0,0 +1,14 @@
++id: button/medium-press-does-not-mute
++summary: >
++  Tap-to-mute. A press between the 300 ms tap limit and the 3 s power-off hold
++  is neither: it must not mute and must not power off.
++tags: [fix]
++timeline:
++  - {t: 5000, hold: 1200}
++end: 10000
++expect:
++  boot_count: 1
++  boots:
++    - {exit: stop, muted: 0, should_capture: true, is_off: false,
++       not_log: ["single tap detected", "Capture mute set", "long press detected", "SIM: haptic #2"]}
++  invariants: [mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml b/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml
+index d3ae745..3b3685b 100644
+--- a/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml
++++ b/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml
+@@ -43,4 +43,4 @@ expect:
+   - {}
+   - exit: poweroff
+     log: [Battery critical level reached, Entering system off]
+-  invariants: [no-watchdog, poweroff-waits-release, no-stuck-safe, mute-follows-app, mute-blocks-capture]
++  invariants: [no-watchdog, poweroff-waits-release, no-stuck-safe, mute-follows-requests, mute-blocks-capture]
+diff --git a/omi/firmware/omi/sim/scenarios/button/second-tap-unmutes.yaml b/omi/firmware/omi/sim/scenarios/button/second-tap-unmutes.yaml
+new file mode 100644
+index 0000000..a7284f9
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/button/second-tap-unmutes.yaml
+@@ -0,0 +1,15 @@
++id: button/second-tap-unmutes
++summary: >
++  Tap-to-mute. One tap mutes (long buzz), one more tap unmutes (short buzz)
++  and capture resumes.
++tags: [fix]
++timeline:
++  - {t: 5000, tap: [120]}
++  - {t: 8000, tap: [120]}
++end: 12000
++expect:
++  boots:
++    - {exit: stop, muted: 0, should_capture: true, sd_paused: false,
++       log: ["Capture mute set", "SIM: haptic #2 300 ms", "Capture mute cleared", "SIM: haptic #3 100 ms"],
++       not_log: ["SIM: haptic #4"]}
++  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/button/single-tap-connected-still-notifies.yaml b/omi/firmware/omi/sim/scenarios/button/single-tap-connected-still-notifies.yaml
+new file mode 100644
+index 0000000..239a297
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/button/single-tap-connected-still-notifies.yaml
+@@ -0,0 +1,14 @@
++id: button/single-tap-connected-still-notifies
++summary: >
++  Tap-to-mute. With a phone connected the tap still mutes on the pendant, and
++  the phone still gets the single-tap notification.
++tags: [fix]
++initial: {connected: true}
++timeline:
++  - {t: 5000, tap: [120]}
++end: 9000
++expect:
++  boots:
++    - {exit: stop, muted: 1, should_capture: false, sd_paused: true,
++       log: ["single tap detected", "Capture mute set", "SIM: GATT notify", "SIM: haptic #2 300 ms"]}
++  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/button/single-tap.yaml b/omi/firmware/omi/sim/scenarios/button/single-tap.yaml
+index 4818f99..eae51e9 100644
+--- a/omi/firmware/omi/sim/scenarios/button/single-tap.yaml
++++ b/omi/firmware/omi/sim/scenarios/button/single-tap.yaml
+@@ -1,9 +1,15 @@
+ id: button/single-tap
+-summary: A lone short press is a single tap, with no power or mute side effect.
+-tags: [guard]
++summary: >
++  Tap-to-mute. A lone short press is a single tap. With no phone it mutes
++  capture on the pendant, buzzes long and shows red. No power side effect.
++tags: [fix]
++initial: {connected: false}
+ timeline:
+   - {t: 5000, tap: [120]}
+ end: 9000
+ expect:
+   boots:
+-    - {exit: stop, muted: 0, is_off: false, log: ["single tap detected"], not_log: ["long press detected"]}
++    - {exit: stop, muted: 1, should_capture: false, sd_paused: true, is_off: false,
++       log: ["single tap detected", "Capture mute set", "SIM: haptic #2 300 ms", "SIM: led red=1 green=0 blue=0"],
++       not_log: ["long press detected", "Capture mute cleared", "SIM: haptic #3"]}
++  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/led/charged-capturing-stays-steady-green.yaml b/omi/firmware/omi/sim/scenarios/led/charged-capturing-stays-steady-green.yaml
+new file mode 100644
+index 0000000..e094d25
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/led/charged-capturing-stays-steady-green.yaml
+@@ -0,0 +1,12 @@
++id: led/charged-capturing-stays-steady-green
++summary: >
++  Tap-to-mute LED. On the charger with a full battery and not muted: steady
++  green only, exactly as upstream.
++tags: [fix]
++build: clock-set-charged
++initial: {connected: false, charging: true}
++timeline: []
++end: 8000
++expect:
++  boots:
++    - {muted: 0, log: ["SIM: led red=0 green=1 blue=0"], not_log: ["red=1", "blue=1", "green=0"]}
+diff --git a/omi/firmware/omi/sim/scenarios/led/charged-steady-green-unless-muted.yaml b/omi/firmware/omi/sim/scenarios/led/charged-steady-green-unless-muted.yaml
+new file mode 100644
+index 0000000..11f27bc
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/led/charged-steady-green-unless-muted.yaml
+@@ -0,0 +1,15 @@
++id: led/charged-steady-green-unless-muted
++summary: >
++  Tap-to-mute LED. On the charger with a full battery. Capturing: steady green
++  as upstream. Muted: green alternates with red, so a mute is never hidden.
++  Blue is not used here.
++tags: [fix]
++build: clock-set-charged
++initial: {connected: false, charging: true}
++timeline:
++  - {t: 6000, tap: [120]}
++end: 12000
++expect:
++  boots:
++    - {muted: 1, log: ["SIM: led red=0 green=1 blue=0", "SIM: led red=1 green=0 blue=0"],
++       not_log: ["blue=1", "red=1 green=1", "red=0 green=0 blue=0"]}
+diff --git a/omi/firmware/omi/sim/scenarios/led/charging-alternates-green-with-state-colour.yaml b/omi/firmware/omi/sim/scenarios/led/charging-alternates-green-with-state-colour.yaml
+new file mode 100644
+index 0000000..77a5a8f
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/led/charging-alternates-green-with-state-colour.yaml
+@@ -0,0 +1,16 @@
++id: led/charging-alternates-green-with-state-colour
++summary: >
++  Tap-to-mute LED. Charging, not full. Upstream's pattern (green alternating
++  with the second colour) is kept; the second colour is blue while capturing
++  and red once muted.
++tags: [fix]
++build: clock-set
++initial: {connected: false, charging: true}
++timeline:
++  - {t: 6000, tap: [120]}
++end: 12000
++expect:
++  boots:
++    - {muted: 1, log: ["SIM: led red=0 green=1 blue=0", "SIM: led red=0 green=0 blue=1",
++                       "SIM: led red=1 green=0 blue=0"],
++       not_log: ["red=1 green=1", "green=1 blue=1", "red=1 green=0 blue=1", "red=0 green=0 blue=0"]}
+diff --git a/omi/firmware/omi/sim/scenarios/led/clock-not-set-blinks-the-state-colour.yaml b/omi/firmware/omi/sim/scenarios/led/clock-not-set-blinks-the-state-colour.yaml
+new file mode 100644
+index 0000000..0f5ff20
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/led/clock-not-set-blinks-the-state-colour.yaml
+@@ -0,0 +1,19 @@
++id: led/clock-not-set-blinks-the-state-colour
++summary: >
++  Tap-to-mute LED. No phone has set the clock. Upstream blinks red here. This
++  firmware blinks the state colour: blue while capturing, red once muted.
++  Red never shows before the mute.
++tags: [fix]
++initial: {connected: false, charging: false}
++timeline:
++  - {t: 6000, tap: [120]}
++  - {t: 9000, power: cycle}
++end: 14000
++expect:
++  boot_count: 2
++  boots:
++    - {muted: 1, log: ["SIM: led red=0 green=0 blue=1", "SIM: led red=0 green=0 blue=0",
++                       "SIM: led red=1 green=0 blue=0"],
++       not_log: ["green=1", "red=1 green=0 blue=1"]}
++    - {muted: 1, log: ["SIM: led red=1 green=0 blue=0", "SIM: led red=0 green=0 blue=0"],
++       not_log: ["green=1", "blue=1"]}
+diff --git a/omi/firmware/omi/sim/scenarios/led/no-phone-is-blue-not-red.yaml b/omi/firmware/omi/sim/scenarios/led/no-phone-is-blue-not-red.yaml
+new file mode 100644
+index 0000000..0160e63
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/led/no-phone-is-blue-not-red.yaml
+@@ -0,0 +1,13 @@
++id: led/no-phone-is-blue-not-red
++summary: >
++  Tap-to-mute LED. Clock set, off the charger, no phone connected, not muted.
++  Upstream shows red here (no phone). This firmware shows steady blue
++  (capturing): never red, never off.
++tags: [fix]
++build: clock-set
++initial: {connected: false, charging: false}
++timeline: []
++end: 8000
++expect:
++  boots:
++    - {muted: 0, log: ["SIM: led red=0 green=0 blue=1"], not_log: ["red=1", "green=1", "blue=0"]}
+diff --git a/omi/firmware/omi/sim/scenarios/led/steady-blue-capturing-red-muted.yaml b/omi/firmware/omi/sim/scenarios/led/steady-blue-capturing-red-muted.yaml
+new file mode 100644
+index 0000000..0b1e09e
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/led/steady-blue-capturing-red-muted.yaml
+@@ -0,0 +1,17 @@
++id: led/steady-blue-capturing-red-muted
++summary: >
++  Tap-to-mute LED. Clock set, off the charger. Steady blue while capturing, a
++  tap turns it steady red, the next tap blue again. Never both, never green,
++  never off. A connected phone does not change the colour.
++tags: [fix]
++build: clock-set
++initial: {connected: true, charging: false}
++timeline:
++  - {t: 5000, tap: [120]}
++  - {t: 9000, tap: [120]}
++end: 13000
++expect:
++  boots:
++    - {muted: 0, log: ["SIM: led red=0 green=0 blue=1", "SIM: led red=1 green=0 blue=0"],
++       not_log: ["green=1", "red=1 green=0 blue=1", "red=0 green=0 blue=0"]}
++  invariants: [mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/app-write-unmutes-a-tap-mute.yaml b/omi/firmware/omi/sim/scenarios/mute/app-write-unmutes-a-tap-mute.yaml
+new file mode 100644
+index 0000000..81fb7a3
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/app-write-unmutes-a-tap-mute.yaml
+@@ -0,0 +1,15 @@
++id: mute/app-write-unmutes-a-tap-mute
++summary: >
++  Tap-to-mute. A mute made with the button is cleared by the app's write, and
++  the app's write of the same state changes nothing.
++tags: [fix]
++timeline:
++  - {t: 4000, tap: [120]}
++  - {t: 6000, app_mute: 1}
++  - {t: 8000, app_mute: 0}
++end: 11000
++expect:
++  boots:
++    - {muted: 0, should_capture: true, sd_paused: false,
++       log: ["Capture mute set", "SIM: app writes mute=1 (rc=0)", "SIM: app writes mute=0 (rc=0)"]}
++  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-persists-across-cold-boot.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-persists-across-cold-boot.yaml
+new file mode 100644
+index 0000000..1f4823a
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-persists-across-cold-boot.yaml
+@@ -0,0 +1,17 @@
++id: mute/tap-mute-persists-across-cold-boot
++summary: >
++  Tap-to-mute. A mute made with the button is the same saved mute the app
++  writes: it survives a cold boot, keeps SD writes paused, and the LED never
++  shows blue in the boot that starts muted.
++tags: [fix]
++timeline:
++  - {t: 5000, tap: [120]}
++  - {t: 8000, power: cycle}
++end: 14000
++expect:
++  boot_count: 2
++  boots:
++    - {muted: 1, should_capture: false, sd_paused: true, log: ["SIM: settings write omi/muted"]}
++    - {reset: power-on, muted: 1, should_capture: false, sd_paused: true,
++       log: ["SIM: led red=1 green=0 blue=0"], not_log: ["single tap detected", "blue=1"]}
++  invariants: [mute-blocks-capture, capture-after-settings, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-power-off-and-wake.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-power-off-and-wake.yaml
+new file mode 100644
+index 0000000..6f06a8b
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-power-off-and-wake.yaml
+@@ -0,0 +1,19 @@
++id: mute/tap-mute-survives-power-off-and-wake
++summary: >
++  Tap-to-mute. Mute, power off with the 3 s hold, wake with a short press.
++  The pendant comes back muted, and the press that woke it is not taken as a
++  tap (it must not unmute).
++tags: [fix]
++timeline:
++  - {t: 5000, tap: [120]}
++  - {t: 8000, hold: 3500}
++  - {t: 20000, tap: [150]}
++end: 26000
++expect:
++  boot_count: 2
++  final: running
++  boots:
++    - {exit: poweroff, muted: 1, log: ["long press detected"]}
++    - {reset: off-wake, safe: false, muted: 1, should_capture: false, sd_paused: true,
++       not_log: ["single tap detected", "Capture mute cleared"]}
++  invariants: [mute-blocks-capture, poweroff-waits-release, no-stuck-safe, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-write-failure-fails-closed.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-write-failure-fails-closed.yaml
+new file mode 100644
+index 0000000..4d1d199
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-write-failure-fails-closed.yaml
+@@ -0,0 +1,16 @@
++id: mute/tap-mute-write-failure-fails-closed
++summary: >
++  Tap-to-mute. The tap asks to mute but the NVS write fails: capture still
++  stops for this boot (upstream's fail-closed rule) and the buzz is the long
++  one.
++tags: [fix]
++faults:
++  - {op: settings_save, key: omi/muted, rc: -5}
++timeline:
++  - {t: 5000, tap: [120]}
++end: 9000
++expect:
++  boots:
++    - {muted: 1, should_capture: false, sd_paused: true,
++       log: ["Failed to persist mute=1", "SIM: haptic #2 300 ms"]}
++  invariants: [mute-blocks-capture]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-unmute-write-failure-stays-muted.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-unmute-write-failure-stays-muted.yaml
+new file mode 100644
+index 0000000..2eb471e
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-unmute-write-failure-stays-muted.yaml
+@@ -0,0 +1,20 @@
++id: mute/tap-unmute-write-failure-stays-muted
++summary: >
++  Tap-to-mute. A tap asks to unmute but the NVS write fails: the pendant stays
++  muted, and it says so with the long buzz and a red LED, not the short buzz.
++tags: [fix]
++faults:
++  - {op: settings_save, key: omi/muted, rc: -5, boots: [1]}
++timeline:
++  - {t: 5000, tap: [120]}
++  - {t: 8000, power: cycle}
++  - {t: 13000, tap: [120]}
++end: 17000
++expect:
++  boot_count: 2
++  boots:
++    - {muted: 1}
++    - {muted: 1, should_capture: false, sd_paused: true,
++       log: ["single tap detected", "Failed to persist mute=0", "SIM: haptic #2 300 ms"],
++       not_log: ["SIM: haptic #2 100 ms", "blue=1"]}
++  invariants: [mute-blocks-capture]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml
+new file mode 100644
+index 0000000..4730eac
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml
+@@ -0,0 +1,14 @@
++id: mute/tap-unmutes-an-app-mute
++summary: >
++  Tap-to-mute. The button and the app drive one mute: a mute written by the
++  app is cleared by a tap on the pendant.
++tags: [fix]
++timeline:
++  - {t: 3000, app_mute: 1}
++  - {t: 6000, tap: [120]}
++end: 10000
++expect:
++  boots:
++    - {muted: 0, should_capture: true, sd_paused: false,
++       log: ["SIM: app writes mute=1 (rc=0)", "Capture mute cleared", "SIM: haptic #2 100 ms"]}
++  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/stubs.c b/omi/firmware/omi/sim/stubs.c
+index ea29d59..4766773 100644
+--- a/omi/firmware/omi/sim/stubs.c
++++ b/omi/firmware/omi/sim/stubs.c
+@@ -21,6 +21,7 @@
+ #include "lib/core/sd_card.h"
+ #include "lib/core/storage.h"
+ #include "lib/core/transport.h"
++#include "rtc.h"
+ #include "safe_mode.h"
+ #include "safe_mode_sim_mgmt.h"
+ #include "sim_hw.h"
+@@ -29,7 +30,7 @@
+ 
+ LOG_MODULE_REGISTER(sim_stubs, CONFIG_LOG_DEFAULT_LEVEL);
+ 
+-uint8_t battery_percentage = 75;
++uint8_t battery_percentage = CONFIG_OMI_SIM_BATTERY_PERCENT;
+ static mix_handler mic_callback;
+ static codec_callback encoded_callback;
+ 
+@@ -41,24 +42,41 @@ int led_start(void)
+ {
+     return 0;
+ }
++/* Tap-to-mute: print the status LED whenever it changes, so scenarios can
++ * assert its colour. set_led_state() writes red last, so report there. */
++static bool led_red, led_green, led_blue;
++static void led_report(void)
++{
++    static int shown = -1;
++    int now = led_red | (led_green << 1) | (led_blue << 2);
++    if (now != shown) {
++        shown = now;
++        printk("SIM: led red=%d green=%d blue=%d\n", led_red, led_green, led_blue);
++    }
++}
+ void set_led_red(bool on)
+ {
+-    ARG_UNUSED(on);
++    led_red = on;
++    led_report();
+ }
+ void set_led_green(bool on)
+ {
+-    ARG_UNUSED(on);
++    led_green = on;
+ }
+ void set_led_blue(bool on)
+ {
+-    ARG_UNUSED(on);
++    led_blue = on;
+ }
+ void set_led_pwm(led_color_t color, uint8_t level)
+ {
+     ARG_UNUSED(color);
+     ARG_UNUSED(level);
+ }
+-void led_off(void) {}
++void led_off(void)
++{
++    led_red = led_green = led_blue = false;
++    led_report();
++}
+ int lsm6dsl_time_boot_adjust_rtc(void)
+ {
+     return 0;
+@@ -72,7 +90,9 @@ int haptic_init(void)
+ }
+ void play_haptic_milli(uint32_t duration)
+ {
+-    ARG_UNUSED(duration);
++    /* Numbered per boot: #1 is the power-on buzz in main(). */
++    static unsigned int count;
++    printk("SIM: haptic #%u %u ms\n", ++count, duration);
+ }
+ void haptic_off(void) {}
+ #endif
+@@ -236,6 +256,10 @@ bool omi_sim_transport_up(void)
+ int transport_start(void)
+ {
+     transport_up = true;
++#ifdef CONFIG_OMI_SIM_CLOCK_SET
++    /* A phone has set the clock: the status LED is steady instead of blinking. */
++    (void) rtc_set_utc_time_ms(1700000000000ULL);
++#endif
+     LOG_INF("SIM: Transport bluetooth initialized (stub; BLE disabled)");
+     LOG_INF("SIM: Advertising successfully started (stub; no radio)");
+     return 0;
+diff --git a/omi/firmware/omi/sim/test_power_model.py b/omi/firmware/omi/sim/test_power_model.py
+index 034f41c..5c51a0b 100644
+--- a/omi/firmware/omi/sim/test_power_model.py
++++ b/omi/firmware/omi/sim/test_power_model.py
+@@ -164,6 +164,17 @@ class OracleTests(unittest.TestCase):
+         self.assertEqual(len(pm.inv_mute_follows_app([late], {})), 1)
+         self.assertEqual(len(pm.inv_mute_blocks_capture([late], {})), 1)
+ 
++    def test_mute_follows_requests(self):
++        log = ("Settings initialized. muted=0\n<inf> button: single tap detected\n"
++               "SIM: app writes mute=1 (rc=0)\n<inf> button: single tap detected\n")
++        boot = {"index": 0, "exit": "stop", "log": log, "state": {"safe": False, "muted": 0}}
++        wrong = dict(boot, state={"safe": False, "muted": 1})
++        later = {"index": 1, "exit": "stop", "log": "Settings initialized. muted=0", "state": {"safe": False, "muted": 1}}
++        self.assertEqual(pm.inv_mute_follows_requests([boot], {}), [])
++        self.assertEqual(len(pm.inv_mute_follows_requests([wrong], {})), 1)
++        self.assertEqual(len(pm.inv_mute_follows_requests([boot, later], {})), 1)  # a reboot must not mute
++        self.assertEqual(pm.inv_mute_follows_requests([wrong], {"faults": [{"op": "settings_save"}]}), [])
++
+     def test_capture_after_settings(self):
+         good = {"index": 0, "log": "Settings initialized. muted=0\nSIM: Microphone started", "state": {}}
+         bad = {"index": 1, "log": "SIM: Microphone started\nSettings initialized. muted=1", "state": {}}

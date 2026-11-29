@@ -5,6 +5,7 @@
 #   firmware/build.sh            fetch upstream, apply patches, build, package
 #   firmware/build.sh prepare    fetch upstream and apply patches only
 #   firmware/build.sh sim        run upstream's simulator on the patched source
+#                                (after "prepare"; report in $WORK_DIR/sim)
 #
 # Needs git and a running Docker. Nothing here talks to a pendant.
 #
@@ -114,7 +115,7 @@ in_container() {
   # The mounted trees belong to the host user; the container runs as root.
   git config --global --add safe.directory '*'
   # Hand every file back to the host user, also when the build fails.
-  trap 'chown -R "$HOST_UID:$HOST_GID" /out /zephyr-build "$fw" 2>/dev/null || true' EXIT
+  trap 'chown -R "$HOST_UID:$HOST_GID" /out /zephyr-build /omi/firmware 2>/dev/null || true' EXIT
 
   # MCUboot image signing needs the ecdsa package (upstream BUILD.md).
   pip3 install --quiet ecdsa==0.19.0 2>/dev/null || pip3 install --quiet --break-system-packages ecdsa==0.19.0
@@ -258,9 +259,10 @@ sim() {
   command -v docker >/dev/null || die "docker is required"
   docker info >/dev/null 2>&1 || die "Docker is not running"
   [ -d "$UPSTREAM_DIR/omi/firmware/omi/sim" ] || die "run '$0 prepare' first"
-  mkdir -p "$WORK_DIR/sim" "$OUT_DIR"
+  mkdir -p "$WORK_DIR/sim"
+  # Extra arguments go to upstream's runner, e.g. --fuzz-seeds 40 or --only 'led/*'.
   python3 "$UPSTREAM_DIR/omi/firmware/omi/sim/scenario_runner.py" \
-    --cache "$WORK_DIR/sim" --jobs 4 --report "$OUT_DIR/sim-report.json" "$@"
+    --cache "$WORK_DIR/sim" --jobs 4 "$@"
 }
 
 case "${1:-all}" in
