@@ -1,0 +1,84 @@
+name: Firmware (Omi CV1 tap-to-mute)
+
+# Builds the patched pendant firmware in firmware/ and uploads the file to
+# install. Build steps follow upstream's firmware_release.yml (same build image,
+# same nRF Connect SDK revision). Nothing is published and no device is touched.
+
+on:
+  push:
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+    inputs:
+      upstream_commit:
+        description: 'Upstream commit to build from, 40 characters (blank = pinned in firmware/build.sh)'
+        type: string
+        required: false
+        default: ''
+      sign_version:
+        description: 'Version in the signed image header, e.g. 3.0.24 (blank = upstream firmware version)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build install file
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # About 1.5 GB of SDK sources. Without the cache a build takes 20-30 minutes.
+      - name: Cache nRF Connect SDK workspace (v2.9.0)
+        uses: actions/cache@v6
+        with:
+          path: firmware/.build/ncs-v2.9.0
+          key: ncs-v2.9.0-7787b264-${{ runner.os }}
+
+      - name: Fetch upstream, apply patches, build and package
+        env:
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+          SIGN_VERSION: ${{ inputs.sign_version }}
+        run: firmware/build.sh
+
+      - name: Summarise
+        id: out
+        run: |
+          zip=$(ls firmware/.build/out/omi-cv1-tapmute-*.zip)
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          {
+            echo '```'
+            cat firmware/.build/out/build-info.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded as it is, not wrapped in a second zip: the download is the
+      # file to install.
+      - name: Upload install file
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.out.outputs.zip }}
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Upload build record
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-record
+          path: |
+            firmware/.build/out/build-info.txt
+            firmware/.build/out/SHA256SUMS
+            firmware/.build/out/omi-app.elf
+          include-hidden-files: true
+          if-no-files-found: error
