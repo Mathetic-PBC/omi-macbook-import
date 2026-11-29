@@ -2,7 +2,7 @@
 
 A small change to the Omi CV1 pendant firmware, and a way to build and install it.
 
-**Not tested on a pendant yet.** It compiles, and upstream's simulator runs it (see "Tested"). Read "Risk" before installing.
+**Not tested on a pendant.** It compiles, and it passes upstream's simulator (see "Tested"). Read "Risk" before installing.
 
 ## What it changes
 
@@ -13,11 +13,13 @@ A small change to the Omi CV1 pendant firmware, and a way to build and install i
 
 Muted means the pendant sends no audio and stores no audio. The microphone chip stays powered, as in upstream's own mute.
 
+A tap is a press shorter than 0.3 seconds. The pendant reacts about 0.3 seconds after the press starts.
+
 Everything else is upstream's firmware:
 
 - Hold the button for 3 seconds to power off.
 - A double tap does nothing on the pendant. It is reported to the phone, as before.
-- The phone still gets the same button messages. Mute is the same setting a phone can already read and write (`19B10015`).
+- The phone gets the same button messages as before. Mute is the same setting a phone can already read and write (`19B10015`).
 - Brightness, blink timing and the green charging light are unchanged.
 
 ### The light
@@ -27,17 +29,19 @@ Everything else is upstream's firmware:
 | In use, off the charger | Blue if a phone is connected, red if not | Blue if recording, red if muted |
 | Charging | Green, alternating with blue or red (phone connected or not) | Green, alternating with blue (recording) or red (muted) |
 | Charged | Steady green | Steady green if recording. Green alternating with red if muted |
-| Clock not set (no phone has connected since the settings were erased) | Blinking red | Blinking blue (recording) or blinking red (muted) |
+| Clock not set (no phone has set the time since the settings were last erased) | Blinking red | Blinking blue (recording) or blinking red (muted) |
 
-Red is lit only while muted. Blue only tells you the pendant is not muted. It does not tell you that storage is healthy.
+In normal use, red is lit only while muted. Upstream's other uses of red are unchanged: error blinks at start-up, and one short pulse a second in safe mode.
 
-Battery: upstream already keeps one light on all the time, at the brightness set from the phone (default 50 %). This firmware lights the same lights for the same time, so the cost is the same.
+Blue only tells you the pendant is not muted. It does not tell you that storage is healthy.
+
+Battery: upstream already keeps one light on all the time, at the brightness set from the phone (default 50 %). This firmware lights the same lights for the same time, so the cost is the same. Brightness 0 turns the light off; then only the buzz tells you the state.
 
 ## Base version
 
 The patch is applied to upstream commit `1b1cfbf8254e683629575f50a6538696dade0bf0` of [BasedHardware/omi](https://github.com/BasedHardware/omi).
 
-That is release 3.0.24 plus upstream's fix for a battery problem in 3.0.24: with a phone connected, 3.0.24 wrote to its storage card about four times a second. Upstream measured one pendant draining about 2.5 times faster than before. The fix changes three storage files and nothing else in the firmware.
+That is release 3.0.24 plus upstream's fix for a battery problem in 3.0.24. With a phone connected, 3.0.24 wrote to its storage card about four times a second. Upstream saw one pendant drain about 2.5 times faster than on 3.0.21. The fix changes three storage files and nothing else in the firmware. Upstream has not released it yet.
 
 The firmware still reports version `3.0.24`, so apps treat it as 3.0.24. The official Omi app will not offer to replace it until upstream releases something newer.
 
@@ -46,13 +50,13 @@ To build from a different upstream commit (for example the exact release, `2fd0a
 ## Files
 
 - `patches/0001-tap-to-mute.patch`: the firmware change. Three files.
-- `patches/0002-sim-tap-to-mute.patch`: changes to upstream's simulator tests only. Not part of the firmware.
+- `patches/0002-sim-tap-to-mute.patch`: changes to upstream's simulator and its test cases only. Not part of the firmware.
 - `build.sh`: fetches the pinned upstream commit, applies the patches, builds, packages.
 - `../.github/workflows/firmware.yml`: runs `build.sh` on GitHub.
 
 ## Build
 
-On GitHub: push a change under `firmware/`, or run the workflow "Firmware (Omi CV1 tap-to-mute)" by hand. The run uploads `omi-cv1-tapmute-3.0.24.zip`. That file is what you install.
+On GitHub: push a change under `firmware/`, or run the workflow "Firmware (Omi CV1 tap-to-mute)" by hand. Open the finished run in a browser and download `omi-cv1-tapmute-3.0.24.zip` under Artifacts. That file is what you install. You must be signed in to GitHub to download it.
 
 On a computer with git and Docker: `firmware/build.sh`. The file appears in `firmware/.build/out/`. The first build downloads about 1.5 GB.
 
@@ -64,7 +68,7 @@ Before you start:
 
 - Copy your recordings off the pendant.
 - Charge the pendant to at least half.
-- Quit every other app that talks to the pendant, on the phone and on the Mac.
+- Quit every other app that talks to the pendant, on the phone and on the Mac. The pendant accepts one connection at a time.
 
 Steps:
 
@@ -81,9 +85,9 @@ If the tap does nothing after the restart, the pendant kept its old firmware. Se
 
 ## If the update does not take
 
-Some pendants cannot be updated over Bluetooth at all, with this file or with upstream's own. They left the factory with a bootloader that misreads the uploaded file and deletes it. Upstream describes this in `omi/firmware/docs/cv1-manufacturing-and-field-recovery.md` and in issues #24100 and #26635. Pendants made with firmware 3.0.20 or 3.0.21 are the ones at risk.
+Some pendants cannot be updated over Bluetooth at all, with this file or with upstream's own. They left the factory with a bootloader that misreads the uploaded file and deletes it. Upstream describes this in `omi/firmware/docs/cv1-manufacturing-and-field-recovery.md` and in issues #24100 and #26635. Pendants that left the factory with firmware 3.0.20 or 3.0.21 are the ones at risk. A pendant that has taken a firmware update from the Omi app before is fine.
 
-On such a pendant the upload finishes, the pendant restarts, and it is still on the old firmware. Nothing is damaged. Do not keep retrying. The only fixes are a wired reflash of the bootloader (the pendant must be opened, and it needs an SWD programmer) or a replacement from Omi.
+On an affected pendant the upload finishes, the pendant restarts, and it is still on the old firmware. Nothing is damaged. Do not keep retrying. The only fixes are a wired reflash of the bootloader (the pendant must be opened, and it needs an SWD programmer) or a replacement from Omi.
 
 You cannot tell which bootloader a pendant has before trying.
 
@@ -92,27 +96,31 @@ You cannot tell which bootloader a pendant has before trying.
 1. Download `Omi_CV1_OTA_v3.0.24.zip` from <https://github.com/BasedHardware/omi/releases/tag/Omi_CV1_v3.0.24>.
 2. Install it the same way as above.
 
-The bootloader refuses anything older than what is installed. This firmware is signed as 3.0.24, so official 3.0.24 or newer can replace it. Official 3.0.21 and older cannot, because those files are signed as version 0.0.0. That is the same one-way step as taking upstream's 3.0.24 update.
+The bootloader refuses anything older than what is installed. This firmware is signed as 3.0.24, so official 3.0.24 or newer can replace it. Official 3.0.21 and older cannot, because those files are signed as version 0.0.0. That is the same one-way step as taking upstream's own 3.0.24 update.
+
+To get an older upstream version back anyway, build it here under a newer signed version: run the workflow by hand with `upstream_commit` set to that version's commit, `sign_version` set to `3.0.24`, and `patches` unticked.
 
 ## Risk
 
 - The bootloader does not keep the old firmware. If a new firmware installs but does not start, nothing switches back by itself.
 - 3.0.24 has a safe mode for that case. After three failed starts in a row it starts in a small mode that only accepts a new firmware over Bluetooth. The light pulses red once a second. You can also force it: with the pendant on the charger, hold the button for 10 seconds while it powers on. Then install the official file as above.
-- Safe mode cannot help if the firmware fails before it gets that far, or if the Bluetooth chip's own firmware is damaged. Then only a wired reflash helps. This patch changes button and light code that runs after startup, and the update does not touch the Bluetooth chip or the bootloader. A failure of that kind would have to come from the upstream code, not the patch. It is unlikely, not impossible.
-- Do not let the battery run out or walk away during the upload. An interrupted upload is harmless (the old firmware keeps running). A power cut during the short copy at restart is retried at the next start.
+- Safe mode cannot help if the firmware fails before it gets that far, or if the Bluetooth chip's own firmware is damaged. Then only a wired reflash helps. This patch changes button and light code that runs after start-up, and the update does not touch the Bluetooth chip or the bootloader. A failure of that kind would have to come from upstream's code, not the patch. It is unlikely, not impossible.
+- Do not let the battery run out or walk away during the upload. An interrupted upload is harmless: the old firmware keeps running. A power cut during the short copy at restart is retried at the next start.
 - Anyone in Bluetooth range can upload firmware to a CV1. Upstream ships it that way: the update service needs no pairing, and the signing key is a public sample key. This firmware does not change that.
 
 ## Tested
 
 Checked by building and by reading the code:
 
-- The patch applies cleanly to the pinned commit, to release 3.0.24 and to upstream main at `905d9cd`.
-- The firmware builds with upstream's build image and SDK version.
-- The built file is signed with the key that CV1 bootloaders accept. The build fails if it is not.
+- The patches apply cleanly to the pinned commit, to release 3.0.24 and to upstream main at `905d9cd`.
+- The firmware builds with upstream's build image and SDK revision.
+- The built file is signed with the key that CV1 bootloaders accept, and it has the same layout as upstream's 3.0.24 file. The build fails if the signature does not check.
 
-Checked in upstream's simulator (it runs the real button, settings and mute code on a PC; the radio, light and motor are stand-ins):
+Checked in upstream's simulator. It runs the real button, settings, mute and main-loop code on a PC. The radio, light, motor and storage card are stand-ins.
 
-- See `patches/0002-sim-tap-to-mute.patch` for the cases, and the workflow run for the result.
+- All of upstream's cases still pass, apart from the single-tap case, which now expects the mute.
+- New cases: tap mutes, second tap unmutes, the long and short buzz, mute survives a cold start and a power-off, the press that wakes the pendant does not unmute it, the app and the button change the same mute, a failed save stays muted, a press between 0.3 and 3 seconds does nothing, and every row of the light table.
+- 40 runs of random button presses, power cuts, resets and crashes. In each, the mute at the end matched the taps and app writes, and nothing hung.
 
 Not tested, because it needs a pendant:
 

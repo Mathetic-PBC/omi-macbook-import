@@ -14,6 +14,9 @@
 #   SIGN_VERSION     version in the signed image header (default: the firmware
 #                    version in upstream's omi.conf). The bootloader refuses an
 #                    image whose header version is lower than the installed one.
+#   PATCHES          1 (default) applies patches/*.patch. 0 builds upstream's
+#                    source unchanged, e.g. to go back to an older upstream
+#                    version under a header version the bootloader accepts.
 #   WORK_DIR         scratch directory (default: firmware/.build)
 #
 # Output: $WORK_DIR/out/
@@ -27,6 +30,7 @@ UPSTREAM_URL=https://github.com/BasedHardware/omi.git
 # connected (5d74b2bed and 1b1cfbf82). See README.md, "Base version".
 : "${UPSTREAM_COMMIT:=1b1cfbf8254e683629575f50a6538696dade0bf0}"
 : "${SIGN_VERSION:=}"
+: "${PATCHES:=1}"
 : "${WORK_DIR:=$HERE/.build}"
 
 # Same build image and SDK revision as upstream's firmware_release.yml.
@@ -66,6 +70,10 @@ prepare() {
   git -C "$UPSTREAM_DIR" clean -q -fdx
   [ "$(git -C "$UPSTREAM_DIR" rev-parse HEAD)" = "$UPSTREAM_COMMIT" ] || die "upstream checkout is not $UPSTREAM_COMMIT"
 
+  if [ "$PATCHES" != 1 ]; then
+    log "PATCHES=$PATCHES: building upstream's source unchanged"
+    return
+  fi
   log "Applying patches"
   local patch
   for patch in "$HERE"/patches/*.patch; do
@@ -96,6 +104,7 @@ build() {
     -e CMAKE_PREFIX_PATH=/opt/toolchains \
     -e UPSTREAM_COMMIT="$UPSTREAM_COMMIT" \
     -e SIGN_VERSION="$SIGN_VERSION" \
+    -e PATCHES="$PATCHES" \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     "$CI_IMAGE" \
     bash /tapmute/build.sh --in-container
@@ -120,8 +129,10 @@ in_container() {
   # MCUboot image signing needs the ecdsa package (upstream BUILD.md).
   pip3 install --quiet ecdsa==0.19.0 2>/dev/null || pip3 install --quiet --break-system-packages ecdsa==0.19.0
 
-  # Upstream's own check on the notification size contract.
-  python3 "$fw/scripts/check_cv1_mtu.py" "$fw/omi/src/lib/core/transport.c"
+  # Upstream's own check on the notification size contract (newer trees only).
+  if [ -f "$fw/scripts/check_cv1_mtu.py" ]; then
+    python3 "$fw/scripts/check_cv1_mtu.py" "$fw/omi/src/lib/core/transport.c"
+  fi
 
   local fw_version
   fw_version=$(sed -n 's/^CONFIG_BT_DIS_FW_REV_STR="\(.*\)"$/\1/p' "$conf")
@@ -164,7 +175,8 @@ from pathlib import Path
 
 build, out = Path("/zephyr-build"), Path("/out")
 fw_version, sign_version = os.environ["FW_VERSION"], os.environ["SIGN_VERSION"]
-name = f"omi-cv1-tapmute-{fw_version}.zip"
+patched = os.environ["PATCHES"] == "1"
+name = f"omi-cv1-{'tapmute' if patched else 'upstream'}-{fw_version}.zip"
 
 def need(ok, message):
     if not ok:
@@ -220,13 +232,16 @@ with zipfile.ZipFile(out / name, "w", compression=zipfile.ZIP_DEFLATED) as packa
     package.writestr("manifest.json", json.dumps(manifest, indent=4) + "\n")
 
 # 5. What was built, for the record.
-config = (build / "omi/zephyr/.config").read_text()
-wanted = ("CONFIG_BT_DIS_FW_REV_STR=", "CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION=", "CONFIG_MCUMGR_TRANSPORT_BT_PERM_RW",
-          "CONFIG_MCUMGR_GRP_ZBASIC_STORAGE_ERASE=", "CONFIG_OMI_ENABLE_HAPTIC=", "CONFIG_OMI_ENABLE_BUTTON=",
-          "CONFIG_BOOTLOADER_MCUBOOT=", "CONFIG_UPDATEABLE_IMAGE_NUMBER=")
-patches = sorted(Path("/tapmute/patches").glob("*.patch"))
+config = (build / "omi/zephyr/.config").read_text().splitlines()
+wanted = ("BT_DIS_FW_REV_STR", "MCUBOOT_IMGTOOL_SIGN_VERSION", "MCUMGR_TRANSPORT_BT_PERM_RW",
+          "MCUMGR_TRANSPORT_BT_PERM_RW_ENCRYPT", "MCUMGR_TRANSPORT_BT_PERM_RW_AUTHEN",
+          "MCUMGR_GRP_ZBASIC_STORAGE_ERASE", "BT_SETTINGS", "OMI_ENABLE_BUTTON", "OMI_ENABLE_HAPTIC",
+          "OMI_ENABLE_USB")
+settings = [line for name in wanted for line in config
+            if line.startswith(f"CONFIG_{name}=") or line == f"# CONFIG_{name} is not set"]
+patches = sorted(Path("/tapmute/patches").glob("*.patch")) if patched else []
 lines = [
-    "Omi CV1 tap-to-mute firmware",
+    "Omi CV1 tap-to-mute firmware" if patched else "Omi CV1 upstream firmware, no patches",
     f"install file:        {name}",
     f"install file sha256: {hashlib.sha256((out / name).read_bytes()).hexdigest()}",
     f"firmware version:    {fw_version}   (Bluetooth Device Information, as upstream)",
@@ -237,10 +252,10 @@ lines = [
     f"signing key sha256:  {tlv[0x01].hex()}   (public MCUboot sample key)",
     f"upstream commit:     {os.environ['UPSTREAM_COMMIT']}",
     f"nRF Connect SDK:     v2.9.0 at {os.environ['NCS_REVISION']}",
-    "patches:",
+    "patches:" if patched else "patches:             none",
     *[f"  {hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in patches],
     "build configuration:",
-    *[f"  {line}" for line in config.splitlines() if line.startswith(wanted)],
+    *[f"  {line}" for line in settings],
 ]
 (out / "build-info.txt").write_text("\n".join(lines) + "\n")
 print("\n".join(lines))
