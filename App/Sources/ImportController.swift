@@ -584,6 +584,11 @@ final class ImportController: ObservableObject {
             cloudConnected = true
             cloudStatus = status
         }
+        // OMI_IMPORT_ASSIGN="<file>|<voice>|<name>" names a voice, as a click would.
+        if let parts = environment["OMI_IMPORT_ASSIGN"]?.split(separator: "|").map(String.init), parts.count == 3,
+           let voice = Int(parts[1]) {
+            assign(voice: voice, in: parts[0], to: parts[2])
+        }
         if environment["OMI_IMPORT_SAMPLE"] == "1" {
             mailboxCounts = MailboxCounts(waiting: .init(items: 0, bytes: 0), kept: .init(items: 12, bytes: 148_000_000),
                                           sending: .init(items: 0, bytes: 0))
