@@ -106,6 +106,12 @@ final class PipelineLogicTests: XCTestCase {
         XCTAssertEqual(matches.map(\.voiceprintID), ["ben", "ana", nil])
         XCTAssertEqual(matches.map(\.speaker), [0, 1, 2])
         XCTAssertTrue(matches[0].updatesVoiceprint)
+        // Too little speech to change a voiceprint, enough to be named.
+        XCTAssertFalse(matcher.match([speaker(0, voice(85), seconds: 15)], to: prints)[0].updatesVoiceprint)
+        // A provisional voiceprint (little speech behind it) takes any accepted match.
+        let weak = [Voiceprint(id: "ana", embedding: voice(0), speechSeconds: 12)]
+        XCTAssertTrue(matcher.match([speaker(0, voice(50))], to: weak)[0].updatesVoiceprint)
+        XCTAssertFalse(matcher.match([speaker(0, voice(50))], to: [prints[0]])[0].updatesVoiceprint)
         XCTAssertEqual(matches[2].nearestID, "ana")  // still offered as a guess
     }
 

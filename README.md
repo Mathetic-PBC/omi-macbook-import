@@ -131,14 +131,16 @@ minute while it is awake.
 Parakeet for the words, its diarizer for who spoke when, and one voiceprint
 per speaker. Nothing is sent anywhere. The models never load into the app
 itself: it starts a helper (`OmiImport --transcribe`), hands it recordings
-one at a time, and the helper exits when there are no more.
-[docs/speech.md](docs/speech.md) has what was measured.
+one at a time, and the helper exits when there are no more. An hour of audio
+takes about 40 seconds and under 0.9 GB while it runs, counting what macOS
+holds for the Neural Engine. [docs/speech.md](docs/speech.md) has what was
+measured.
 
 **Voices.** A voice in a new recording is compared with everyone known. Close
-enough, it is that person; otherwise it is someone new, unless it spoke for
-only a few seconds, in which case it is marked Unknown and nobody is
-enrolled. Naming a voice, or correcting a guess, teaches the person's
-voiceprint.
+enough, it is that person. Otherwise, if it spoke for half a minute or more,
+it is someone new; with less it is marked Unknown and nobody is enrolled, so
+a neighbour's hello doesn't become a person. Naming a voice, or correcting a
+guess, teaches the person's voiceprint.
 
 **Omi's cloud.** What the official app took earlier is in Omi's cloud. With
 a developer key (Setup, Omi's cloud) each of those conversations is copied
@@ -204,4 +206,6 @@ iOS refuses background uploads from an unsigned app.
 
 MIT. One test file, `Speech/Tests/OpusAudioTests/Fixtures/pendant-6s.opus`,
 is six seconds of the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/)
-(CC BY 4.0), re-encoded the way the pendant encodes.
+(CC BY 4.0), re-encoded the way the pendant encodes. The speech models are
+not in this repository: the Mac app downloads them on first use (FluidAudio,
+Apache-2.0; Parakeet v3 and the diarizer models, CC BY 4.0).

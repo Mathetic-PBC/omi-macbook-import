@@ -95,10 +95,14 @@ public struct SpeechPipeline: Sendable {
         /// a time (19 MB for 300 s). Word error rate did not move between
         /// one piece for the hour and 60 s pieces (16.4-16.7 %).
         public var pieceSeconds: Double = 300
-        /// Diarize in pieces of this length and link their speakers by
-        /// voice, instead of clustering the whole recording at once. Nil
-        /// (the default) clusters the whole recording.
-        public var diarizationPieceSeconds: Double?
+        /// Recordings longer than this are diarized in pieces of this
+        /// length whose speakers are then linked by voice; shorter ones
+        /// are clustered whole, which labels words a little better. The
+        /// memory of clustering whole grows with length: 243 MB for one
+        /// hour, 565 MB for two, 857 MB for three, against 231 MB for
+        /// three hours in one-hour pieces (8.6 % of words with the wrong
+        /// speaker instead of 7.4 %). Nil always clusters whole.
+        public var diarizationPieceSeconds: Double? = 3_600
         /// Root folder for model files. Nil is FluidAudio's default,
         /// `~/Library/Application Support/FluidAudio/Models`.
         public var modelsDirectory: URL?
@@ -106,6 +110,12 @@ public struct SpeechPipeline: Sendable {
         public var offline = false
         /// A pause this long ends an utterance.
         public var utterancePause: Double = 1.5
+        /// Bring each recording's speech to a standard level before the
+        /// models hear it (see `SpeechLevel`). Costs one extra decode of
+        /// the recording, about two seconds per hour. Measured: a
+        /// recording 20 dB too quiet went from 47.6 % of words wrong to
+        /// 27.8 %; one at an ordinary level did not change (16.7 to 16.3 %).
+        public var normalizeLevel = true
 
         public init() {}
     }
@@ -116,15 +126,35 @@ public struct SpeechPipeline: Sendable {
         self.configuration = configuration
     }
 
-    /// Transcribes one recording.
-    public func transcribe(_ source: any SampleSource) async throws -> Transcript {
-        try await transcribe([source])[0]
+    /// Where a run has got to, for a progress bar.
+    public struct Progress: Sendable {
+        public enum Stage: Sendable { case findingSpeakers, transcribing }
+        public var stage: Stage
+        /// Which recording of the queue, from 0.
+        public var recording: Int
+        /// How far through that recording this stage is, 0...1.
+        public var fraction: Double
     }
 
-    /// Transcribes a queue of recordings, loading each model once.
-    public func transcribe(_ sources: [any SampleSource]) async throws -> [Transcript] {
+    /// Transcribes one recording.
+    public func transcribe(
+        _ source: any SampleSource, progress: (@Sendable (Progress) -> Void)? = nil
+    ) async throws -> Transcript {
+        try await transcribe([source], progress: progress)[0]
+    }
+
+    /// Transcribes a queue of recordings, loading each model once: first
+    /// the speakers of every recording, then the words of every recording.
+    /// Cancelling the task stops it between pieces.
+    public func transcribe(
+        _ sources: [any SampleSource], progress: (@Sendable (Progress) -> Void)? = nil
+    ) async throws -> [Transcript] {
         for source in sources where source.sampleRate != 16_000 {
             throw SpeechPipelineError.wrongSampleRate(source.sampleRate)
+        }
+        var sources = sources
+        if configuration.normalizeLevel {
+            sources = try sources.map { GainSource(base: $0, gain: try SpeechLevel.gain(for: $0)) }
         }
         FluidSetup.apply(offline: configuration.offline)
         let clock = ContinuousClock()
@@ -172,8 +202,11 @@ public struct SpeechPipeline: Sendable {
         if configuration.diarize {
             try await loadDiarizer()
             for (index, source) in sources.enumerated() {
+                try Task.checkCancellation()
                 let start = clock.now
-                diarized[index] = try await diarize(source, with: diarizer!)
+                diarized[index] = try await diarize(source, with: diarizer!) { fraction in
+                    progress?(Progress(stage: .findingSpeakers, recording: index, fraction: fraction))
+                }
                 statistics[index].diarizeSeconds = seconds(clock.now - start)
                 statistics[index].footprintAfterDiarizerBytes = ProcessMemory.current().footprint
                 mark("diarized")
@@ -196,8 +229,11 @@ public struct SpeechPipeline: Sendable {
             for piece in 0..<(bounds.count - 1) {
                 let first = Int(bounds[piece] * 16_000)
                 let end = piece == bounds.count - 2 ? source.sampleCount : Int(bounds[piece + 1] * 16_000)
+                try Task.checkCancellation()
                 let samples = try source.samples(first..<end)
                 words[index] += try await recognizer!.transcribe(samples, offset: Double(first) / 16_000)
+                progress?(
+                    Progress(stage: .transcribing, recording: index, fraction: Double(end) / Double(max(1, source.sampleCount))))
             }
             statistics[index].pieces = bounds.count - 1
             statistics[index].transcribeSeconds = seconds(clock.now - start)
@@ -216,6 +252,8 @@ public struct SpeechPipeline: Sendable {
         return sources.indices.map { index in
             let output = diarized[index] ?? Diarizer.Output(turns: [], speakers: [])
             let speakers = TranscriptBuilder.speakers(of: words[index], turns: output.turns)
+            var labelled = words[index]
+            for position in labelled.indices { labelled[position].speaker = speakers[position] }
             var one = statistics[index]
             one.diarizerLoadSeconds = diarizerLoad
             one.asrLoadSeconds = recognizerLoad
@@ -225,8 +263,8 @@ public struct SpeechPipeline: Sendable {
             return Transcript(
                 duration: sources[index].duration,
                 utterances: TranscriptBuilder.utterances(
-                    words: words[index], speakers: speakers, maxPause: configuration.utterancePause),
-                speakers: output.speakers, words: words[index], turns: output.turns, statistics: one)
+                    words: labelled, speakers: speakers, maxPause: configuration.utterancePause),
+                speakers: output.speakers, words: labelled, turns: output.turns, statistics: one)
         }
     }
 
@@ -242,9 +280,11 @@ public struct SpeechPipeline: Sendable {
 
     // MARK: - Diarization, whole or in pieces
 
-    private func diarize(_ source: any SampleSource, with diarizer: Diarizer) async throws -> Diarizer.Output {
+    private func diarize(
+        _ source: any SampleSource, with diarizer: Diarizer, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> Diarizer.Output {
         guard let pieceSeconds = configuration.diarizationPieceSeconds, source.duration > pieceSeconds * 1.05 else {
-            return try await diarizer.diarize(source)
+            return try await diarizer.diarize(source, progress: progress)
         }
         // Pieces cut at quiet moments, each diarized alone, then their
         // speakers linked by voice.
@@ -255,8 +295,12 @@ public struct SpeechPipeline: Sendable {
         for piece in 0..<(bounds.count - 1) {
             let first = Int(bounds[piece] * 16_000)
             let end = piece == bounds.count - 2 ? source.sampleCount : Int(bounds[piece + 1] * 16_000)
+            try Task.checkCancellation()
             let window = WindowSource(base: source, first: first, sampleCount: end - first)
-            let output = try await diarizer.diarize(window)
+            let total = Double(max(1, source.sampleCount))
+            let output = try await diarizer.diarize(window) { fraction in
+                progress((Double(first) + fraction * Double(end - first)) / total)
+            }
             let global = linker.link(output.speakers)
             let offset = Double(first) / 16_000
             for turn in output.turns {
@@ -312,9 +356,13 @@ struct SpeakerLinker {
 
     /// Returns, for each speaker of the piece, its index in the recording.
     mutating func link(_ piece: [RecordingSpeaker]) -> [Int] {
+        // Inside one recording the room and the microphone are the same,
+        // so a looser rule than for stored voiceprints does well: no
+        // minimum of speech and no margin.
         var loose = matcher
         loose.minimumSpeechSeconds = 0
         loose.margin = 0
+        loose.acceptDistance = 0.50
         let matches = loose.match(piece, to: prints)
         var result: [Int] = []
         for (speaker, match) in zip(piece, matches) {

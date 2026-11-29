@@ -138,18 +138,24 @@ public struct People: Codable, Equatable {
     // has the distributions. Distances are cosine distances: 0 the same
     // direction, 1 unrelated.
 
-    /// A voice this close to a known person is that person.
-    public static var sameVoice: Float = 0.50
+    /// A voice this close to a known person is that person. Across
+    /// recordings the same person measured at most 0.34 apart and two
+    /// different people at least 0.43, given a minute of speech each.
+    public static var sameVoice: Float = 0.40
     /// A match has to be this close before it changes what the person's
     /// voice is remembered as, before a short voice is believed at all, and
     /// before two voices in one recording are taken for the same person.
-    public static var sureVoice: Float = 0.35
+    public static var sureVoice: Float = 0.30
     /// The nearest person has to be nearer than the next by this much.
     /// Otherwise the voice is left unknown rather than given a likely name.
     public static var clearBy: Float = 0.10
     /// A voice that spoke for less than this is not enrolled as someone
-    /// new, and is matched only when it is `sureVoice` close.
-    public static var leastToEnroll: Double = 10
+    /// new and teaches no print anything: people enrolled from less were
+    /// missed a quarter of the time later.
+    public static var leastToEnroll: Double = 30
+    /// A voice that spoke for less than this is matched only when it is
+    /// `sureVoice` close.
+    public static var leastToTrust: Double = 10
     /// Under this, a voice is too short to say anything about.
     public static var leastToMatch: Double = 3
     /// Speech beyond this adds nothing more to a print's weight, so a print
@@ -209,7 +215,7 @@ public struct People: Codable, Equatable {
             let seconds = voices[guess.voice].seconds
             guard seconds >= Self.leastToMatch else { settled.insert(guess.voice); continue }
             let long = seconds >= Self.leastToEnroll
-            guard guess.distance <= (long ? Self.sameVoice : Self.sureVoice) else { continue }
+            guard guess.distance <= (seconds >= Self.leastToTrust ? Self.sameVoice : Self.sureVoice) else { continue }
             if let next = guess.next, next - guess.distance < Self.clearBy {
                 // Between two people: no name is better than a likely one.
                 settled.insert(guess.voice)

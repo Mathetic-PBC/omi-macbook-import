@@ -90,8 +90,16 @@ final class Recognizer {
             configuration: mlConfiguration,
             version: model.version,
             encoderComputeUnits: configuration.recognitionEncoderComputeUnits?.coreML)
+        // The decoder's blank token and the encoder's width differ between
+        // model versions (the 110M model has its own); say so, as
+        // FluidAudio's own command-line tool does.
+        let version = model.version
         let asr = AsrManager(
-            config: ASRConfig(parallelChunkConcurrency: configuration.recognitionConcurrency), models: models)
+            config: ASRConfig(
+                tdtConfig: TdtConfig(blankId: version.blankId),
+                encoderHiddenSize: version.encoderHiddenSize,
+                parallelChunkConcurrency: configuration.recognitionConcurrency),
+            models: models)
         decoderLayers = await asr.decoderLayerCount
         manager = asr
     }
@@ -180,11 +188,13 @@ final class Diarizer {
 
     /// Diarizes `source` from start to end. Speakers are numbered in the
     /// order they first speak.
-    func diarize(_ source: any SampleSource) async throws -> Output {
+    func diarize(_ source: any SampleSource, progress: (@Sendable (Double) -> Void)? = nil) async throws -> Output {
         guard let manager else { return Output(turns: [], speakers: []) }
         let result: DiarizationResult
         do {
-            result = try await manager.process(audioSource: FluidSource(base: source), audioLoadingSeconds: 0)
+            result = try await manager.process(
+                audioSource: FluidSource(base: source), audioLoadingSeconds: 0,
+                progressCallback: { done, total in progress?(Double(done) / Double(max(1, total))) })
         } catch OfflineDiarizationError.noSpeechDetected {
             return Output(turns: [], speakers: [])
         }

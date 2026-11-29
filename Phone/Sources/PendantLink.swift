@@ -245,7 +245,9 @@ final class PendantLink: NSObject {
             // Firmware that mutes on a tap by itself (this repo's
             // `firmware/`) has done so before it says "tap". So ask what the
             // mute is now: changed means the pendant did it, the same means
-            // it is the phone's to do.
+            // it is the phone's to do. One tap at a time: a second before
+            // the first is settled would be judged against a stale value.
+            guard !awaitingTap else { return }
             tapWaiting = settings.muted
             awaitingTap = true
             peripheral.readValue(for: characteristic)
@@ -392,6 +394,7 @@ final class PendantLink: NSObject {
         if let button = characteristics[OmiGATT.button] { peripheral.setNotifyValue(true, for: button) }
         if let charging = characteristics[OmiGATT.charging] { peripheral.setNotifyValue(true, for: charging) }
         phoneMuted = false
+        awaitingTap = false
         settings.muted = nil
         settings.muteIsOnPendant = characteristics[OmiGATT.mute] != nil
         // Firmware with no mute of its own can still be muted from here

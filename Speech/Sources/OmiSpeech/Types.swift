@@ -12,12 +12,16 @@ public struct Word: Sendable, Codable, Equatable {
     public var end: Double
     /// The recogniser's own confidence, 0...1 (lowest of the word's pieces).
     public var confidence: Float
+    /// Index into `Transcript.speakers`, or -1 when the recording was not
+    /// diarized. Filled in when words and turns are put together.
+    public var speaker: Int
 
-    public init(text: String, start: Double, end: Double, confidence: Float) {
+    public init(text: String, start: Double, end: Double, confidence: Float, speaker: Int = -1) {
         self.text = text
         self.start = start
         self.end = end
         self.confidence = confidence
+        self.speaker = speaker
     }
 }
 

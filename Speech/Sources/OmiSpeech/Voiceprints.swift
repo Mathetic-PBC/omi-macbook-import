@@ -80,30 +80,43 @@ public struct VoiceMatch: Sendable, Codable, Equatable {
 }
 
 /// Matches the speakers of a recording to stored voiceprints and keeps the
-/// voiceprints up to date. The default numbers are the ones measured on
-/// far-field meeting audio put through the pendant's codec; see the report.
+/// voiceprints up to date.
+///
+/// The defaults come from nine far-field meetings (14 people) put through
+/// the pendant's codec. Between two recordings of 14 to 39 minutes the same
+/// person was at most 0.23 apart (median 0.08) and two different people at
+/// least 0.47 (median 0.88); through a different microphone the same
+/// person stayed under 0.24. With only 10 to 20 s of someone's speech the
+/// same person reached 0.36, and with under 5 s the distance says little
+/// (median 0.52).
 public struct VoiceprintMatcher: Sendable {
     /// A speaker is a stored voice when the cosine distance is at most this.
     public var acceptDistance: Float
-    /// Only matches at least this close are averaged into the voiceprint.
+    /// Matches at least this close are averaged into the voiceprint.
     public var updateDistance: Float
     /// The closest voiceprint must beat the second closest by this much.
     public var margin: Float
-    /// Speakers with less speech than this are not matched: their embedding
-    /// rests on too little audio.
+    /// Speakers with less speech than this are not named, only offered as
+    /// a guess (`nearestID`): their embedding rests on too little audio.
     public var minimumSpeechSeconds: Double
+    /// Speech needed before a recording may change a voiceprint. Also the
+    /// amount below which a stored voiceprint counts as provisional: any
+    /// accepted match with this much speech then updates it.
+    public var minimumUpdateSpeechSeconds: Double
     /// Speech seconds beyond which a voiceprint stops gaining weight, so
     /// that it can still follow a voice (or a microphone) that changes.
     public var weightCapSeconds: Double
 
     public init(
-        acceptDistance: Float = 0.50, updateDistance: Float = 0.35, margin: Float = 0.10,
-        minimumSpeechSeconds: Double = 10, weightCapSeconds: Double = 600
+        acceptDistance: Float = 0.40, updateDistance: Float = 0.30, margin: Float = 0.10,
+        minimumSpeechSeconds: Double = 10, minimumUpdateSpeechSeconds: Double = 30,
+        weightCapSeconds: Double = 600
     ) {
         self.acceptDistance = acceptDistance
         self.updateDistance = updateDistance
         self.margin = margin
         self.minimumSpeechSeconds = minimumSpeechSeconds
+        self.minimumUpdateSpeechSeconds = minimumUpdateSpeechSeconds
         self.weightCapSeconds = weightCapSeconds
     }
 
@@ -159,7 +172,10 @@ public struct VoiceprintMatcher: Sendable {
                 nearestID: candidate.map { prints[$0.print].id },
                 distance: candidate?.distance ?? 2,
                 runnerUpDistance: candidate?.runnerUp,
-                updatesVoiceprint: shares == false && (candidate?.distance ?? 2) <= updateDistance,
+                updatesVoiceprint: shares == false && speaker.speechSeconds >= minimumUpdateSpeechSeconds
+                    && candidate.map {
+                        $0.distance <= updateDistance || prints[$0.print].speechSeconds < minimumUpdateSpeechSeconds
+                    } == true,
                 sharesVoiceprint: shares == true)
         }
     }

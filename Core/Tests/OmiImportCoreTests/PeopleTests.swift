@@ -33,7 +33,10 @@ final class PeopleTests: XCTestCase {
         var people = People()
         let first = people.identify(mara, seconds: 30)
         XCTAssertEqual(people.label(first), "Voice 1")
+        // Twenty seconds is enough to be recognised by, not to learn from.
         XCTAssertEqual(people.identify(maraAgain, seconds: 20), first)
+        XCTAssertEqual(people[first]!.seconds, 30)
+        XCTAssertEqual(people.identify(maraAgain, seconds: 45), first)
         let second = people.identify(dana, seconds: 30)
         XCTAssertNotEqual(second, first)
         XCTAssertEqual(people.label(second), "Voice 2")
@@ -42,7 +45,7 @@ final class PeopleTests: XCTestCase {
         let print = people[first]!.print
         XCTAssertGreaterThan(print[1], 0)
         XCTAssertEqual(print.reduce(0) { $0 + $1 * $1 }, 1, accuracy: 0.0001)
-        XCTAssertEqual(people[first]!.seconds, 50)
+        XCTAssertEqual(people[first]!.seconds, 75)
     }
 
     func testAFewWordsFromAStrangerEnrolNobody() {
@@ -65,7 +68,7 @@ final class PeopleTests: XCTestCase {
 
         // Two voices nearest the same person: the nearer is them; one that
         // is merely nearest, and not close, is somebody else.
-        let far: [Float] = [0.58, 0.815, 0, 0]
+        let far: [Float] = [0.65, 0.76, 0, 0]
         XCTAssertGreaterThan(People.distance(mara, far), People.sureVoice)
         XCTAssertLessThan(People.distance(mara, far), People.sameVoice)
         var who = people.identify(voices([far, maraAgain]))
