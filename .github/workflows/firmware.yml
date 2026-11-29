@@ -1,0 +1,132 @@
+name: Firmware (Omi CV1 tap-to-mute)
+
+# Builds the patched pendant firmware in firmware/ and uploads the file to
+# install. Build steps follow upstream's firmware_release.yml (same build image,
+# same nRF Connect SDK revision). Nothing is published and no device is touched.
+
+on:
+  push:
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+    inputs:
+      upstream_commit:
+        description: 'Upstream commit to build from, 40 characters (blank = pinned in firmware/build.sh)'
+        type: string
+        required: false
+        default: ''
+      sign_version:
+        description: 'Version in the signed image header, e.g. 3.0.24 (blank = upstream firmware version)'
+        type: string
+        required: false
+        default: ''
+      patches:
+        description: 'Apply firmware/patches. Untick to build upstream unchanged'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# A newer push replaces an older push's run. Manual runs are left alone.
+concurrency:
+  group: firmware-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build install file
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # About 1.5 GB of SDK sources. Without the cache a build takes 20-30 minutes.
+      - name: Cache nRF Connect SDK workspace (v2.9.0)
+        uses: actions/cache@v6
+        with:
+          path: firmware/.build/ncs-v2.9.0
+          key: ncs-v2.9.0-7787b264-${{ runner.os }}
+
+      - name: Fetch upstream, apply patches, build and package
+        env:
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+          SIGN_VERSION: ${{ inputs.sign_version }}
+          # On a push there are no inputs; only an unticked box in a manual run turns patches off.
+          PATCHES: ${{ (github.event_name == 'workflow_dispatch' && inputs.patches == false) && '0' || '1' }}
+        run: firmware/build.sh
+
+      - name: Summarise
+        id: out
+        run: |
+          zip=$(ls firmware/.build/out/omi-cv1-*.zip)
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          {
+            echo '```'
+            cat firmware/.build/out/build-info.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded as it is, not wrapped in a second zip: the download is the
+      # file to install.
+      - name: Upload install file
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.out.outputs.zip }}
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Upload build record
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-record
+          path: |
+            firmware/.build/out/build-info.txt
+            firmware/.build/out/SHA256SUMS
+            firmware/.build/out/omi-app.elf
+          include-hidden-files: true
+          if-no-files-found: error
+
+  simulate:
+    name: Simulator on the patched source
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.patches == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Fetch upstream and apply patches
+        env:
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: firmware/build.sh prepare
+
+      - name: Check the scenario catalog
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --break-system-packages pyyaml
+          python3 firmware/.build/upstream/omi/firmware/omi/sim/test_power_model.py
+
+      # Upstream's release gate runs the same suite with 40 fuzz seeds.
+      - name: Run every scenario and 40 fuzz seeds
+        run: firmware/build.sh sim --fuzz-seeds 40
+
+      # The simulator container runs as root.
+      - name: Fix ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" firmware/.build
+
+      - name: Upload simulator evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulator-evidence
+          path: |
+            firmware/.build/sim/sim-report.json
+            firmware/.build/sim/runs/**
+            firmware/.build/sim/fuzz-failures/**
+            !firmware/.build/sim/runs/**/sd.img
+          include-hidden-files: true
+          if-no-files-found: ignore

@@ -1,0 +1,153 @@
+diff --git a/omi/firmware/omi/src/lib/core/button.c b/omi/firmware/omi/src/lib/core/button.c
+index 1fdd088b..e6134553 100644
+--- a/omi/firmware/omi/src/lib/core/button.c
++++ b/omi/firmware/omi/src/lib/core/button.c
+@@ -12,6 +12,7 @@
+ #include <zephyr/pm/device_runtime.h>
+ #include <zephyr/sys/poweroff.h>
+ 
++#include "capture_mute.h"
+ #include "haptic.h"
+ #include "imu.h"
+ #include "led.h"
+@@ -145,6 +146,8 @@ static inline void notify_long_tap()
+ #define LONG_PRESS_TIME 3000  // 3000 ms for long press (power off)
+ #define POWEROFF_RELEASE_WAIT_MS 60000
+ #define POWEROFF_RELEASE_POLL_MS 50
++#define MUTE_HAPTIC_MS 300   // long buzz: capture is now muted
++#define UNMUTE_HAPTIC_MS 100 // short buzz: capture is running again
+ 
+ typedef enum {
+     BUTTON_EVENT_NONE,
+@@ -162,6 +165,25 @@ static bool btn_is_pressed;
+ 
+ static u_int8_t btn_last_event = BUTTON_EVENT_NONE;
+ 
++/* Tap-to-mute (local change, not upstream). A single tap toggles the capture
++ * mute owned by capture_mute.c: the same persistent flag the app writes over
++ * 19B10015, so the button and a phone cannot disagree, and it works with no
++ * phone connected. 3.0.24 dropped 3.0.23's offline double-tap toggle because
++ * it gave no feedback; this one buzzes and the main loop redraws the LED at
++ * once (red = muted, blue = capturing). The buzz reports the state actually
++ * reached: an unmute that cannot be saved stays muted and buzzes long. */
++static void toggle_capture_mute(void)
++{
++    if (is_off) {
++        return; // powering off: leave the stored mute alone
++    }
++    (void) capture_mute_set(!capture_mute_is_set());
++#ifdef CONFIG_OMI_ENABLE_HAPTIC
++    play_haptic_milli(capture_mute_is_set() ? MUTE_HAPTIC_MS : UNMUTE_HAPTIC_MS);
++#endif
++    led_request_refresh();
++}
++
+ void check_button_level(struct k_work *work_item)
+ {
+     current_time = current_time + 1;
+@@ -213,6 +235,9 @@ void check_button_level(struct k_work *work_item)
+         LOG_INF("single tap detected\n");
+         btn_last_event = event;
+ 
++        /* Toggle first, so a phone that reads 19B10015 on this notification
++         * sees the new state. The notification itself is unchanged. */
++        toggle_capture_mute();
+         notify_tap();
+     }
+ 
+diff --git a/omi/firmware/omi/src/lib/core/led.h b/omi/firmware/omi/src/lib/core/led.h
+index 218df42f..8c69cb6a 100644
+--- a/omi/firmware/omi/src/lib/core/led.h
++++ b/omi/firmware/omi/src/lib/core/led.h
+@@ -24,5 +24,8 @@ void set_led_green(bool on);
+ void set_led_blue(bool on);
+ void set_led_pwm(led_color_t color, uint8_t level);
+ void led_off(void);
++/* Tap-to-mute: wake the main loop so it redraws the status LED now rather than
++ * at its next one-second tick. Safe from any thread; defined in main.c. */
++void led_request_refresh(void);
+ 
+ #endif
+diff --git a/omi/firmware/omi/src/main.c b/omi/firmware/omi/src/main.c
+index 57692be1..dbff0cc4 100644
+--- a/omi/firmware/omi/src/main.c
++++ b/omi/firmware/omi/src/main.c
+@@ -43,6 +43,15 @@ bool is_charging = false;
+ bool is_off = false;
+ bool blink_toggle = false;
+ 
++/* Tap-to-mute: the button gives this to end the main loop's one-second wait
++ * early. Only the main loop writes the LEDs, exactly as before. */
++static K_SEM_DEFINE(led_refresh_sem, 0, 1);
++
++void led_request_refresh(void)
++{
++    k_sem_give(&led_refresh_sem);
++}
++
+ static void codec_handler(uint8_t *data, size_t len)
+ {
+ #ifdef CONFIG_OMI_ENABLE_MONITOR
+@@ -79,12 +88,17 @@ void set_led_state()
+         return;
+     }
+ 
++    /* Tap-to-mute (local change, not upstream): blue and red show capture, not
++     * the phone link. Blue = capturing, red = muted. Red is lit only while
++     * muted. Timing, brightness and the green charging signal are stock. */
++    bool muted = capture_mute_is_set();
++
+ #ifdef CONFIG_OMI_ENABLE_OFFLINE_STORAGE
+-    // If RTC not synced, blink red to warn user to connect phone app
++    // If RTC not synced, blink (stock: blink red) to warn user to connect phone app
+     if (!rtc_is_valid()) {
+         set_led_green(is_charging);
+-        set_led_blue(!blink_toggle && is_connected);
+-        set_led_red(blink_toggle);
++        set_led_blue(!blink_toggle && !muted);
++        set_led_red(!blink_toggle && muted);
+         blink_toggle = !blink_toggle;
+         return;
+     }
+@@ -96,20 +110,21 @@ void set_led_state()
+ 
+     if (is_charging) {
+ #ifdef CONFIG_OMI_ENABLE_BATTERY
+-        // Solid green if battery is full (>= BATTERY_FULL_THRESHOLD_PERCENT)
+-        if (battery_percentage >= BATTERY_FULL_THRESHOLD_PERCENT) {
++        // Solid green if battery is full (>= BATTERY_FULL_THRESHOLD_PERCENT);
++        // a muted pendant keeps flashing red so the mute is never hidden.
++        if (battery_percentage >= BATTERY_FULL_THRESHOLD_PERCENT && !muted) {
+             green = true;
+         } else
+ #endif
+         {
+             green = blink_toggle;
+-            blue = !blink_toggle && is_connected;
+-            red = !blink_toggle && !is_connected;
++            blue = !blink_toggle && !muted;
++            red = !blink_toggle && muted;
+             blink_toggle = !blink_toggle;
+         }
+     } else {
+-        blue = is_connected;
+-        red = !is_connected;
++        blue = !muted;
++        red = muted;
+     }
+ 
+     set_led_green(green);
+@@ -337,7 +352,12 @@ int main(void)
+ #endif
+ 
+         set_led_state();
+-        k_msleep(1000);
++        /* Stock waits one second here. A tap ends the wait early so the
++         * colour follows the button at once. The blinking patterns show the
++         * blue/red colour while blink_toggle is false, so start them there. */
++        if (k_sem_take(&led_refresh_sem, K_MSEC(1000)) == 0) {
++            blink_toggle = false;
++        }
+     }
+ 
+     printk("Exiting omi...");
