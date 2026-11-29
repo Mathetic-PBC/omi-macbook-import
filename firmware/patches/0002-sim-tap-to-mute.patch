@@ -1,5 +1,5 @@
 diff --git a/omi/firmware/omi/sim/Kconfig b/omi/firmware/omi/sim/Kconfig
-index 7359b9f..f5aee96 100644
+index 7359b9fa..f5aee964 100644
 --- a/omi/firmware/omi/sim/Kconfig
 +++ b/omi/firmware/omi/sim/Kconfig
 @@ -13,6 +13,13 @@ config OMI_SIM_FORCE_SAFE_MODE
@@ -18,7 +18,7 @@ index 7359b9f..f5aee96 100644
  config BT_DIS_FW_REV_STR
 diff --git a/omi/firmware/omi/sim/builds/clock-set-charged.conf b/omi/firmware/omi/sim/builds/clock-set-charged.conf
 new file mode 100644
-index 0000000..f44ccf0
+index 00000000..f44ccf0c
 --- /dev/null
 +++ b/omi/firmware/omi/sim/builds/clock-set-charged.conf
 @@ -0,0 +1,3 @@
@@ -27,14 +27,14 @@ index 0000000..f44ccf0
 +CONFIG_OMI_SIM_BATTERY_PERCENT=100
 diff --git a/omi/firmware/omi/sim/builds/clock-set.conf b/omi/firmware/omi/sim/builds/clock-set.conf
 new file mode 100644
-index 0000000..cc0846e
+index 00000000..cc0846e3
 --- /dev/null
 +++ b/omi/firmware/omi/sim/builds/clock-set.conf
 @@ -0,0 +1,2 @@
 +# Tap-to-mute LED scenarios: the clock is set, so the status LED does not blink.
 +CONFIG_OMI_SIM_CLOCK_SET=y
 diff --git a/omi/firmware/omi/sim/fuzz.py b/omi/firmware/omi/sim/fuzz.py
-index 0715061..9bcf8ce 100644
+index 0715061b..9bcf8ce0 100644
 --- a/omi/firmware/omi/sim/fuzz.py
 +++ b/omi/firmware/omi/sim/fuzz.py
 @@ -16,7 +16,7 @@ FUZZ_INVARIANTS = [
@@ -47,7 +47,7 @@ index 0715061..9bcf8ce 100644
      "poweroff-waits-release",
      "critical-battery-respects-charger",
 diff --git a/omi/firmware/omi/sim/power_model.py b/omi/firmware/omi/sim/power_model.py
-index c512741..9feeb0a 100644
+index c5127419..9feeb0a0 100644
 --- a/omi/firmware/omi/sim/power_model.py
 +++ b/omi/firmware/omi/sim/power_model.py
 @@ -417,6 +417,29 @@ def inv_mute_follows_app(boots, outcome):
@@ -90,7 +90,7 @@ index c512741..9feeb0a 100644
      "capture-after-settings": inv_capture_after_settings,
 diff --git a/omi/firmware/omi/sim/scenarios/button/medium-press-does-not-mute.yaml b/omi/firmware/omi/sim/scenarios/button/medium-press-does-not-mute.yaml
 new file mode 100644
-index 0000000..744da41
+index 00000000..744da413
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/button/medium-press-does-not-mute.yaml
 @@ -0,0 +1,14 @@
@@ -109,7 +109,7 @@ index 0000000..744da41
 +       not_log: ["single tap detected", "Capture mute set", "long press detected", "SIM: haptic #2"]}
 +  invariants: [mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml b/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml
-index d3ae745..3b3685b 100644
+index d3ae745f..3b3685b4 100644
 --- a/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml
 +++ b/omi/firmware/omi/sim/scenarios/button/press-during-poweroff-window.yaml
 @@ -43,4 +43,4 @@ expect:
@@ -120,7 +120,7 @@ index d3ae745..3b3685b 100644
 +  invariants: [no-watchdog, poweroff-waits-release, no-stuck-safe, mute-follows-requests, mute-blocks-capture]
 diff --git a/omi/firmware/omi/sim/scenarios/button/second-tap-unmutes.yaml b/omi/firmware/omi/sim/scenarios/button/second-tap-unmutes.yaml
 new file mode 100644
-index 0000000..a7284f9
+index 00000000..a7284f9a
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/button/second-tap-unmutes.yaml
 @@ -0,0 +1,15 @@
@@ -141,7 +141,7 @@ index 0000000..a7284f9
 +  invariants: [mute-blocks-capture, mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/button/single-tap-connected-still-notifies.yaml b/omi/firmware/omi/sim/scenarios/button/single-tap-connected-still-notifies.yaml
 new file mode 100644
-index 0000000..239a297
+index 00000000..239a297e
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/button/single-tap-connected-still-notifies.yaml
 @@ -0,0 +1,14 @@
@@ -160,7 +160,7 @@ index 0000000..239a297
 +       log: ["single tap detected", "Capture mute set", "SIM: GATT notify", "SIM: haptic #2 300 ms"]}
 +  invariants: [mute-blocks-capture, mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/button/single-tap.yaml b/omi/firmware/omi/sim/scenarios/button/single-tap.yaml
-index 4818f99..eae51e9 100644
+index 4818f99a..eae51e97 100644
 --- a/omi/firmware/omi/sim/scenarios/button/single-tap.yaml
 +++ b/omi/firmware/omi/sim/scenarios/button/single-tap.yaml
 @@ -1,9 +1,15 @@
@@ -184,7 +184,7 @@ index 4818f99..eae51e9 100644
 +  invariants: [mute-blocks-capture, mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/led/charged-capturing-stays-steady-green.yaml b/omi/firmware/omi/sim/scenarios/led/charged-capturing-stays-steady-green.yaml
 new file mode 100644
-index 0000000..e094d25
+index 00000000..e094d255
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/led/charged-capturing-stays-steady-green.yaml
 @@ -0,0 +1,12 @@
@@ -202,7 +202,7 @@ index 0000000..e094d25
 +    - {muted: 0, log: ["SIM: led red=0 green=1 blue=0"], not_log: ["red=1", "blue=1", "green=0"]}
 diff --git a/omi/firmware/omi/sim/scenarios/led/charged-steady-green-unless-muted.yaml b/omi/firmware/omi/sim/scenarios/led/charged-steady-green-unless-muted.yaml
 new file mode 100644
-index 0000000..11f27bc
+index 00000000..11f27bc3
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/led/charged-steady-green-unless-muted.yaml
 @@ -0,0 +1,15 @@
@@ -223,7 +223,7 @@ index 0000000..11f27bc
 +       not_log: ["blue=1", "red=1 green=1", "red=0 green=0 blue=0"]}
 diff --git a/omi/firmware/omi/sim/scenarios/led/charging-alternates-green-with-state-colour.yaml b/omi/firmware/omi/sim/scenarios/led/charging-alternates-green-with-state-colour.yaml
 new file mode 100644
-index 0000000..77a5a8f
+index 00000000..77a5a8f9
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/led/charging-alternates-green-with-state-colour.yaml
 @@ -0,0 +1,16 @@
@@ -245,7 +245,7 @@ index 0000000..77a5a8f
 +       not_log: ["red=1 green=1", "green=1 blue=1", "red=1 green=0 blue=1", "red=0 green=0 blue=0"]}
 diff --git a/omi/firmware/omi/sim/scenarios/led/clock-not-set-blinks-the-state-colour.yaml b/omi/firmware/omi/sim/scenarios/led/clock-not-set-blinks-the-state-colour.yaml
 new file mode 100644
-index 0000000..0f5ff20
+index 00000000..0f5ff209
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/led/clock-not-set-blinks-the-state-colour.yaml
 @@ -0,0 +1,19 @@
@@ -270,7 +270,7 @@ index 0000000..0f5ff20
 +       not_log: ["green=1", "blue=1"]}
 diff --git a/omi/firmware/omi/sim/scenarios/led/no-phone-is-blue-not-red.yaml b/omi/firmware/omi/sim/scenarios/led/no-phone-is-blue-not-red.yaml
 new file mode 100644
-index 0000000..0160e63
+index 00000000..0160e631
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/led/no-phone-is-blue-not-red.yaml
 @@ -0,0 +1,13 @@
@@ -289,7 +289,7 @@ index 0000000..0160e63
 +    - {muted: 0, log: ["SIM: led red=0 green=0 blue=1"], not_log: ["red=1", "green=1", "blue=0"]}
 diff --git a/omi/firmware/omi/sim/scenarios/led/steady-blue-capturing-red-muted.yaml b/omi/firmware/omi/sim/scenarios/led/steady-blue-capturing-red-muted.yaml
 new file mode 100644
-index 0000000..0b1e09e
+index 00000000..0b1e09e1
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/led/steady-blue-capturing-red-muted.yaml
 @@ -0,0 +1,17 @@
@@ -312,7 +312,7 @@ index 0000000..0b1e09e
 +  invariants: [mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/mute/app-write-unmutes-a-tap-mute.yaml b/omi/firmware/omi/sim/scenarios/mute/app-write-unmutes-a-tap-mute.yaml
 new file mode 100644
-index 0000000..81fb7a3
+index 00000000..81fb7a35
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/mute/app-write-unmutes-a-tap-mute.yaml
 @@ -0,0 +1,15 @@
@@ -333,7 +333,7 @@ index 0000000..81fb7a3
 +  invariants: [mute-blocks-capture, mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-persists-across-cold-boot.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-persists-across-cold-boot.yaml
 new file mode 100644
-index 0000000..1f4823a
+index 00000000..1f4823ab
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-persists-across-cold-boot.yaml
 @@ -0,0 +1,17 @@
@@ -356,7 +356,7 @@ index 0000000..1f4823a
 +  invariants: [mute-blocks-capture, capture-after-settings, mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-power-off-and-wake.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-power-off-and-wake.yaml
 new file mode 100644
-index 0000000..6f06a8b
+index 00000000..6f06a8b4
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-power-off-and-wake.yaml
 @@ -0,0 +1,19 @@
@@ -381,7 +381,7 @@ index 0000000..6f06a8b
 +  invariants: [mute-blocks-capture, poweroff-waits-release, no-stuck-safe, mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-write-failure-fails-closed.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-write-failure-fails-closed.yaml
 new file mode 100644
-index 0000000..4d1d199
+index 00000000..4d1d1999
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-write-failure-fails-closed.yaml
 @@ -0,0 +1,16 @@
@@ -403,7 +403,7 @@ index 0000000..4d1d199
 +  invariants: [mute-blocks-capture]
 diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-unmute-write-failure-stays-muted.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-unmute-write-failure-stays-muted.yaml
 new file mode 100644
-index 0000000..2eb471e
+index 00000000..2eb471e5
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/mute/tap-unmute-write-failure-stays-muted.yaml
 @@ -0,0 +1,20 @@
@@ -429,7 +429,7 @@ index 0000000..2eb471e
 +  invariants: [mute-blocks-capture]
 diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml
 new file mode 100644
-index 0000000..4730eac
+index 00000000..4730eacd
 --- /dev/null
 +++ b/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml
 @@ -0,0 +1,14 @@
@@ -448,7 +448,7 @@ index 0000000..4730eac
 +       log: ["SIM: app writes mute=1 (rc=0)", "Capture mute cleared", "SIM: haptic #2 100 ms"]}
 +  invariants: [mute-blocks-capture, mute-follows-requests]
 diff --git a/omi/firmware/omi/sim/stubs.c b/omi/firmware/omi/sim/stubs.c
-index ea29d59..4766773 100644
+index ea29d590..4766773c 100644
 --- a/omi/firmware/omi/sim/stubs.c
 +++ b/omi/firmware/omi/sim/stubs.c
 @@ -21,6 +21,7 @@
@@ -537,7 +537,7 @@ index ea29d59..4766773 100644
      LOG_INF("SIM: Advertising successfully started (stub; no radio)");
      return 0;
 diff --git a/omi/firmware/omi/sim/test_power_model.py b/omi/firmware/omi/sim/test_power_model.py
-index 034f41c..5c51a0b 100644
+index 034f41c7..5c51a0b9 100644
 --- a/omi/firmware/omi/sim/test_power_model.py
 +++ b/omi/firmware/omi/sim/test_power_model.py
 @@ -164,6 +164,17 @@ class OracleTests(unittest.TestCase):

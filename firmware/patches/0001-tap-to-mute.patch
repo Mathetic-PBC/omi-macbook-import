@@ -1,5 +1,5 @@
 diff --git a/omi/firmware/omi/src/lib/core/button.c b/omi/firmware/omi/src/lib/core/button.c
-index 1fdd088..e613455 100644
+index 1fdd088b..e6134553 100644
 --- a/omi/firmware/omi/src/lib/core/button.c
 +++ b/omi/firmware/omi/src/lib/core/button.c
 @@ -12,6 +12,7 @@
@@ -56,7 +56,7 @@ index 1fdd088..e613455 100644
      }
  
 diff --git a/omi/firmware/omi/src/lib/core/led.h b/omi/firmware/omi/src/lib/core/led.h
-index 218df42..8c69cb6 100644
+index 218df42f..8c69cb6a 100644
 --- a/omi/firmware/omi/src/lib/core/led.h
 +++ b/omi/firmware/omi/src/lib/core/led.h
 @@ -24,5 +24,8 @@ void set_led_green(bool on);
@@ -69,7 +69,7 @@ index 218df42..8c69cb6 100644
  
  #endif
 diff --git a/omi/firmware/omi/src/main.c b/omi/firmware/omi/src/main.c
-index 57692be..9de5296 100644
+index 57692be1..dbff0cc4 100644
 --- a/omi/firmware/omi/src/main.c
 +++ b/omi/firmware/omi/src/main.c
 @@ -43,6 +43,15 @@ bool is_charging = false;
@@ -104,8 +104,8 @@ index 57692be..9de5296 100644
          set_led_green(is_charging);
 -        set_led_blue(!blink_toggle && is_connected);
 -        set_led_red(blink_toggle);
-+        set_led_blue(blink_toggle && !muted);
-+        set_led_red(blink_toggle && muted);
++        set_led_blue(!blink_toggle && !muted);
++        set_led_red(!blink_toggle && muted);
          blink_toggle = !blink_toggle;
          return;
      }
@@ -137,14 +137,17 @@ index 57692be..9de5296 100644
      }
  
      set_led_green(green);
-@@ -337,7 +352,9 @@ int main(void)
+@@ -337,7 +352,12 @@ int main(void)
  #endif
  
          set_led_state();
 -        k_msleep(1000);
 +        /* Stock waits one second here. A tap ends the wait early so the
-+         * colour follows the button at once. */
-+        (void) k_sem_take(&led_refresh_sem, K_MSEC(1000));
++         * colour follows the button at once. The blinking patterns show the
++         * blue/red colour while blink_toggle is false, so start them there. */
++        if (k_sem_take(&led_refresh_sem, K_MSEC(1000)) == 0) {
++            blink_toggle = false;
++        }
      }
  
      printk("Exiting omi...");

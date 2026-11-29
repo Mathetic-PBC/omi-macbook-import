@@ -118,9 +118,9 @@ Checked by building and by reading the code:
 
 Checked in upstream's simulator. It runs the real button, settings, mute and main-loop code on a PC. The radio, light, motor and storage card are stand-ins.
 
-- All of upstream's cases still pass, apart from the single-tap case, which now expects the mute.
-- New cases: tap mutes, second tap unmutes, the long and short buzz, mute survives a cold start and a power-off, the press that wakes the pendant does not unmute it, the app and the button change the same mute, a failed save stays muted, a press between 0.3 and 3 seconds does nothing, and every row of the light table.
-- 40 runs of random button presses, power cuts, resets and crashes. In each, the mute at the end matched the taps and app writes, and nothing hung.
+- Upstream's 50 cases pass. Two of them were edited: the single-tap case now expects the mute, and one case with taps in it now checks the mute against taps as well as app writes.
+- 15 new cases pass: tap mutes, second tap unmutes, the long and short buzz, mute survives a cold start and a power-off, the press that wakes the pendant does not unmute it, the app and the button change the same mute, a failed save stays muted, a press between 0.3 and 3 seconds does nothing, and every row of the light table.
+- 40 runs of random button presses, charger changes, power cuts, resets and crashes pass. After every start the saved mute matched the taps and app writes so far. Runs with an injected settings fault skip that one check. No run was reset by the watchdog.
 
 Not tested, because it needs a pendant:
 
