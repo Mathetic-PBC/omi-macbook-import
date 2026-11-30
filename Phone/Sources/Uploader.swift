@@ -83,13 +83,18 @@ final class Uploader: NSObject {
         lock.unlock()
         Task.detached(priority: .utility) { [self] in
             await pump()
-            lock.lock()
-            running = false
-            let more = again
-            again = false
-            lock.unlock()
-            if more { kick() }
+            if finished() { kick() }
         }
+    }
+
+    /// Marks the run over; true if another was asked for meanwhile.
+    private func finished() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        running = false
+        let more = again
+        again = false
+        return more
     }
 
     private func tell(_ text: String, problem: Bool = false) {
