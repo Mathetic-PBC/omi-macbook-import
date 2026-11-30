@@ -125,6 +125,12 @@ public struct MailboxClient {
         _ = try await call(["do": "note", "name": name, "body": try Sealed.note(value, keys: keys)], Anything.self)
     }
 
+    /// A note whose body is already sealed text, or empty to clear it
+    /// (PendantNotes.swift: firmware parts).
+    func leaveRaw(name: String, body: String) async throws {
+        _ = try await call(["do": "note", "name": name, "body": body], Anything.self)
+    }
+
     /// The notes left here, still encrypted, and the mailbox's clock for
     /// asking next time only for what changed since.
     public func notes(after: String? = nil) async throws -> (notes: [String: String], now: String) {
@@ -314,10 +320,56 @@ public struct PendantReport: Codable, Equatable {
     /// The `at` of the last wishes the phone carried out.
     public var appliedWishes: Date?
 
+    // Everything below is optional, so a note from an older phone still reads.
+
+    /// The pendant's ring when last asked, in records of 444 bytes (about
+    /// 0.091 s of audio each, `CopiedTally.secondsPerRecord`): not yet copied,
+    /// how many it holds, written since it was made, overwritten before they
+    /// were copied.
+    public var ringUnread: Int?
+    public var ringCapacity: Int?
+    public var ringWritten: Int?
+    public var ringDropped: Int?
+    /// From the pendant's device information: "Omi CV1", "5.0", and its
+    /// serial when the firmware gives one.
+    public var model: String?
+    public var hardwareRevision: String?
+    public var serial: String?
+    /// What came off the pendant today, by the phone's calendar.
+    public var copiedToday: CopiedToday?
+    /// The newest official firmware the official app would offer this pendant.
+    public var latestFirmware: String?
+    /// A custom firmware file the phone holds, ready to install: its version.
+    public var customFirmware: String?
+    /// The last firmware update: "updating 42%", "updated to 3.0.24", or why it stopped.
+    public var firmwareStatus: String?
+    /// The phone copies from the pendant by itself; off, only when asked.
+    public var autoSync: Bool?
+    /// The mute is the phone's (firmware with no mute of its own): it holds
+    /// only while the phone is connected.
+    public var muteOnPhone: Bool?
+
     public init(at: Date = Date(), connected: Bool = false, name: String? = nil, firmware: String? = nil,
                 battery: Int? = nil, charging: Bool? = nil, muted: Bool? = nil, brightness: Int? = nil,
                 gain: Int? = nil, tapMutes: Bool = false, lastAudio: Date? = nil, onPhone: Int = 0,
-                oldestOnPhone: Date? = nil, appliedWishes: Date? = nil) {
+                oldestOnPhone: Date? = nil, appliedWishes: Date? = nil,
+                ringUnread: Int? = nil, ringCapacity: Int? = nil, ringWritten: Int? = nil, ringDropped: Int? = nil,
+                model: String? = nil, hardwareRevision: String? = nil, serial: String? = nil,
+                copiedToday: CopiedToday? = nil, latestFirmware: String? = nil, customFirmware: String? = nil,
+                firmwareStatus: String? = nil, autoSync: Bool? = nil, muteOnPhone: Bool? = nil) {
+        self.ringUnread = ringUnread
+        self.ringCapacity = ringCapacity
+        self.ringWritten = ringWritten
+        self.ringDropped = ringDropped
+        self.model = model
+        self.hardwareRevision = hardwareRevision
+        self.serial = serial
+        self.copiedToday = copiedToday
+        self.latestFirmware = latestFirmware
+        self.customFirmware = customFirmware
+        self.firmwareStatus = firmwareStatus
+        self.autoSync = autoSync
+        self.muteOnPhone = muteOnPhone
         self.at = at
         self.connected = connected
         self.name = name
@@ -342,13 +394,26 @@ public struct PendantWishes: Codable, Equatable {
     public var brightness: Int?
     public var gain: Int?
     public var tapMutes: Bool?
+    /// A firmware version to install: the latest official one, or the custom
+    /// file sent with `MailboxClient.sendFirmware`. The phone copies what the
+    /// pendant holds first, and refuses below half a battery.
+    public var firmwareUpdate: String?
+    /// Clear the pendant's storage; when it was asked. Done once, after any
+    /// copy under way has finished.
+    public var clearStorage: Date?
+    /// Copy from the pendant by itself; off, only when asked.
+    public var autoSync: Bool?
 
-    public init(at: Date = Date(), muted: Bool? = nil, brightness: Int? = nil, gain: Int? = nil, tapMutes: Bool? = nil) {
+    public init(at: Date = Date(), muted: Bool? = nil, brightness: Int? = nil, gain: Int? = nil, tapMutes: Bool? = nil,
+                firmwareUpdate: String? = nil, clearStorage: Date? = nil, autoSync: Bool? = nil) {
         self.at = at
         self.muted = muted
         self.brightness = brightness
         self.gain = gain
         self.tapMutes = tapMutes
+        self.firmwareUpdate = firmwareUpdate
+        self.clearStorage = clearStorage
+        self.autoSync = autoSync
     }
 }
 

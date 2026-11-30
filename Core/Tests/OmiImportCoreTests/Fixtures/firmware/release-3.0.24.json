@@ -1,0 +1,17 @@
+{
+ "tag_name": "Omi_CV1_v3.0.24",
+ "draft": false,
+ "prerelease": false,
+ "published_at": "2026-11-09T16:10:47Z",
+ "body": "## Omi CV1 Firmware v3.0.24\n\n### What's Changed\n- Safe mode: the pendant can recover and take an update after a bad boot, and never gets stuck there\n- Audio is kept until the phone confirms it\n- Mute holds through disconnects and reboots, and stays on if settings can't be read\n- Offline recording keeps going when the SD card is slow to start\n- Steadier battery reading, and no low-battery shutdown while charging\n- Bluetooth pause and power off\n\n### How to Flash\nTo update your device in the Omi app:\n1. Open the Omi app.\n2. Go to **Settings** > **Device Settings**.\n3. Select **Product Update**.\n\n\n<!-- KEY_VALUE_START\nchangelog:Safe mode: the pendant can recover and take an update after a bad boot, and never gets stuck there|Audio is kept until the phone confirms it|Mute holds through disconnects and reboots, and stays on if settings can't be read|Offline recording keeps going when the SD card is slow to start|Steadier battery reading, and no low-battery shutdown while charging|Bluetooth pause and power off\nrelease_firmware_version:3.0.24\nminimum_firmware_required:3.0.6\nminimum_app_version:1.0.74\nminimum_app_version_code:438\nota_update_steps:battery,internet\nis_legacy_secure_dfu:False\nrollout_percent:0\nblocked:false\nallow_uid_sha256:f071d06c9513bd078404a4db6f6f3e39a2d7720c8a9a445940675ec1d5efcaf6\nKEY_VALUE_END -->\n\n\n",
+ "assets": [
+  {
+   "name": "Omi_CV1_OTA_v3.0.24.zip",
+   "browser_download_url": "https://github.com/BasedHardware/omi/releases/download/Omi_CV1_v3.0.24/Omi_CV1_OTA_v3.0.24.zip"
+  },
+  {
+   "name": "Omi_CV1_v3.0.24_CPUNET.hex",
+   "browser_download_url": "https://github.com/BasedHardware/omi/releases/download/Omi_CV1_v3.0.24/Omi_CV1_v3.0.24_CPUNET.hex"
+  }
+ ]
+}

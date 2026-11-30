@@ -1,0 +1,17 @@
+{
+ "tag_name": "Omi_CV1_v3.0.21",
+ "draft": false,
+ "prerelease": false,
+ "published_at": "2026-08-05T19:07:25Z",
+ "body": "## Omi CV1 Firmware v3.0.21\n\n### What's Changed\n- fix audio sync issue\n\n### How to Flash\nTo update your device in the Omi app:\n1. Open the Omi app.\n2. Go to **Settings** > **Device Settings**.\n3. Select **Update Latest Version**.\n\n\n<!-- KEY_VALUE_START\nrelease_firmware_version:3.0.21\nminimum_firmware_required:3.0.6\nminimum_app_version:1.0.74\nminimum_app_version_code:438\nota_update_steps:battery,internet\nis_legacy_secure_dfu:False\nchangelog:fix audio sync issue\nKEY_VALUE_END -->\n",
+ "assets": [
+  {
+   "name": "Omi_CV1_OTA_v3.0.21.zip",
+   "browser_download_url": "https://github.com/BasedHardware/omi/releases/download/Omi_CV1_v3.0.21/Omi_CV1_OTA_v3.0.21.zip"
+  },
+  {
+   "name": "Omi_CV1_v3.0.21_CPUNET.hex",
+   "browser_download_url": "https://github.com/BasedHardware/omi/releases/download/Omi_CV1_v3.0.21/Omi_CV1_v3.0.21_CPUNET.hex"
+  }
+ ]
+}

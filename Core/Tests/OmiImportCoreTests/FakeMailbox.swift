@@ -186,7 +186,12 @@ final class FakeMailbox: URLProtocol {
             Self.notes = [:]
             answer(200, json: ["closed": true])
         case "note":
-            Self.notes[json["name"] as? String ?? ""] = json["body"] as? String ?? ""
+            // The table's own checks (supabase/migrations): the name's shape and at most 65,536 characters.
+            let name = json["name"] as? String ?? "", text = json["body"] as? String ?? ""
+            guard name.range(of: "^[a-z][a-z0-9-]{0,31}$", options: .regularExpression) != nil, text.count <= 65_536 else {
+                return answer(500, json: ["error": "violates check constraint"])
+            }
+            Self.notes[name] = text
             answer(200, json: ["saved": true])
         case "notes":
             answer(200, json: ["notes": Self.notes.map { ["name": $0.key, "body": $0.value, "updated_at": "now"] }, "now": "now"])
