@@ -172,6 +172,8 @@ public struct NoteArranger {
         public var moved = 0
         public var superseded = 0
         public var edited = 0
+
+        public init() {}
     }
 
     private func url(_ relative: String) -> URL { layout.folder.appendingPathComponent(relative) }

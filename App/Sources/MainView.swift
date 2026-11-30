@@ -28,8 +28,9 @@ struct MainView: View {
 
     @EnvironmentObject private var controller: ImportController
     @State private var pane: Pane = .recordings
-    /// The recording open in Recordings.
-    @State private var recording: String?
+    /// The conversation open in Recordings, and which source the list shows.
+    @State private var conversation: String?
+    @State private var source: RecordingsPane.Source = .pendant
     /// The person open in People.
     @State private var person: String?
 
@@ -38,9 +39,12 @@ struct MainView: View {
             rail
             SwiftUI.Group {
                 switch pane {
-                case .recordings: RecordingsPane(selection: $recording)
+                case .recordings: RecordingsPane(selection: $conversation, source: $source)
                 case .people: PeoplePane(selection: $person) { file in
-                    recording = file
+                    // A recording's conversation, wherever in it the recording is.
+                    let row = controller.conversations.first { $0.id == file || $0.files.contains(file) }
+                    source = row?.fromCloud == true ? .cloud : .pendant
+                    conversation = row?.id
                     pane = .recordings
                 }
                 case .pendant: PendantPane()
@@ -53,16 +57,18 @@ struct MainView: View {
         .font(.text)
         .foregroundStyle(Palette.ink)
         .background(Palette.page)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(controller.settings.theme.scheme)
         .onAppear {
             if controller.settings.destination == nil { pane = .setup }
             #if DEBUG
             let environment = ProcessInfo.processInfo.environment
             if let wanted = environment["OMI_IMPORT_PANE"].flatMap(Pane.init(rawValue:)) { pane = wanted }
+            if environment["OMI_IMPORT_SOURCE"] == "cloud" { source = .cloud }
             if let index = environment["OMI_IMPORT_SELECT"].flatMap(Int.init) {
-                recording = controller.rows.indices.contains(index) ? controller.rows[index].file : nil
-                let named = controller.people.persons.sorted { ($0.name ?? "~") < ($1.name ?? "~") }
-                person = named.indices.contains(index) ? named[index].id : nil
+                let rows = controller.conversations.filter { $0.fromCloud == (source == .cloud) }
+                conversation = rows.indices.contains(index) ? rows[index].id : nil
+                let named = controller.people.persons.filter { $0.name != nil }.sorted { ($0.name ?? "") < ($1.name ?? "") }
+                person = index < 0 ? PeoplePane.who : named.indices.contains(index) ? named[index].id : nil
             }
             #endif
         }
@@ -79,7 +85,7 @@ struct MainView: View {
 
     private var rail: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Omi")
+            Text("Engelbart")
                 .font(.system(size: 15, weight: .semibold))
                 .padding(.horizontal, 10)
                 .padding(.top, 34)
@@ -91,7 +97,7 @@ struct MainView: View {
                         Text(item.title)
                         Spacer()
                         if let mark = mark(for: item) {
-                            Text(mark).font(.small).foregroundStyle(Palette.grey)
+                            Text(mark.text).font(.small).foregroundStyle(mark.blue ? Palette.blue : Palette.grey).monospacedDigit()
                         }
                     }
                     .padding(.horizontal, 10)
@@ -103,16 +109,10 @@ struct MainView: View {
             Spacer()
             VStack(alignment: .leading, spacing: 4) {
                 if let progress = controller.progress {
-                    ProgressView(value: progress.fraction).tint(Palette.ink)
+                    ProgressView(value: progress.fraction).tint(Palette.blue)
                 }
-                if let status = controller.mailboxStatus {
-                    Text(status).foregroundStyle(controller.mailboxProblem ? Palette.red : Palette.grey)
-                }
-                if let status = controller.speechStatus {
-                    Text(status).foregroundStyle(controller.speechProblem ? Palette.red : Palette.grey)
-                }
-                if let status = controller.cloudStatus, controller.cloudProblem {
-                    Text(status).foregroundStyle(Palette.red)
+                ForEach(Array(controller.statusLines.enumerated()), id: \.offset) { _, line in
+                    Text(line.text).foregroundStyle(line.problem ? Palette.red : Palette.grey).lineLimit(3)
                 }
             }
             .font(.small)
@@ -121,25 +121,26 @@ struct MainView: View {
             .padding(.bottom, 14)
         }
         .padding(.horizontal, 8)
-        .frame(width: 212)
+        .frame(width: 200)
         .frame(maxHeight: .infinity)
         .background(Palette.rail)
     }
 
-    /// The small grey note at the end of a rail row.
-    private func mark(for pane: Pane) -> String? {
+    /// The small note at the end of a rail row; blue when it asks for something.
+    private func mark(for pane: Pane) -> (text: String, blue: Bool)? {
         switch pane {
         case .recordings:
-            return controller.rows.isEmpty ? nil : "\(controller.rows.count)"
+            let count = controller.conversations.filter { !$0.fromCloud }.count
+            return count == 0 ? nil : ("\(count)", false)
         case .people:
-            let unnamed = controller.people.persons.filter { $0.name == nil }.count
-            return unnamed > 0 ? "\(unnamed) unnamed" : nil
+            return controller.unnamed.isEmpty ? nil : ("\(controller.unnamed.count)", true)
         case .pendant:
             guard let pendant = controller.pendant else { return nil }
-            if pendant.muted == true { return "muted" }
-            return pendant.battery.map { "\($0)%" }
+            if !pendant.connected { return ("away", false) }
+            if pendant.muted == true { return ("muted", false) }
+            return pendant.battery.map { ("\($0)%", false) }
         case .setup:
-            return controller.settings.destination == nil || controller.settings.mailbox == nil ? "to do" : nil
+            return controller.settings.destination == nil || controller.settings.mailbox == nil ? ("to do", true) : nil
         }
     }
 }

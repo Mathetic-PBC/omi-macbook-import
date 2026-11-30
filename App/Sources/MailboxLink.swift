@@ -69,7 +69,7 @@ final class MailboxLink {
         guard !running else { again = true; return }
         guard let folder = controller.settings.destinationURL else { return }
         guard let client else {
-            controller.setMailboxStatus(controller.settings.mailbox == nil ? "No mailbox yet" : "No pairing code", problem: false)
+            controller.setMailboxStatus(controller.settings.mailbox == nil ? nil : "No pairing code", problem: controller.settings.mailbox != nil)
             return
         }
         running = true
@@ -88,10 +88,13 @@ final class MailboxLink {
                 if let report = visit.note(MailboxNote.pendant, as: PendantReport.self, keys: client.keys) {
                     controller.setPendant(report)
                 }
+                if let words = visit.note(MailboxNote.vocabulary, as: VocabularyNote.self, keys: client.keys) {
+                    controller.adopt(words)
+                }
                 var arrived = 0
                 let items = visit.items.filter { !unopenable.contains($0.id) }
                 for (index, item) in items.enumerated() {
-                    controller.setMailboxStatus("Collecting \(index + 1) of \(items.count)")
+                    controller.setMailboxStatus(nil)
                     do {
                         let recording = try await client.collect(item, into: store, keep: keep) { done, total in
                             Task { @MainActor in controller.setProgress(.init(done: done, total: total)) }
@@ -116,9 +119,9 @@ final class MailboxLink {
                 }
                 if arrived > 0, let counts = try? await client.count() { controller.setMailbox(counts: counts) }
                 if unopenable.isEmpty {
-                    controller.setMailboxStatus("Up to date at \(Date().formatted(date: .omitted, time: .shortened))")
+                    controller.setMailboxStatus(nil)
                 } else {
-                    controller.setMailboxStatus("\(unopenable.count) in the mailbox can't be opened with this code. They are left there.", problem: true)
+                    controller.setMailboxStatus("\(unopenable.count) in the mailbox sealed with another code", problem: true)
                 }
             } catch let error as MailboxError {
                 if case .wrongCode = error { opened = false }
@@ -126,7 +129,7 @@ final class MailboxLink {
                 controller.setMailboxStatus(error.text, problem: true)
             } catch {
                 Log.write("mailbox: \(error)")
-                controller.setMailboxStatus("Couldn't file a recording: \(error.localizedDescription)", problem: true)
+                controller.setMailboxStatus("Not filed: \(error.localizedDescription)", problem: true)
             }
             controller.setProgress(nil)
             running = false
@@ -139,15 +142,26 @@ final class MailboxLink {
 
     /// Leaves settings for the phone to put on the pendant.
     func send(_ wishes: PendantWishes) {
+        leave(wishes, as: MailboxNote.wishes)
+    }
+
+    /// Leaves a sealed note under a name.
+    func leave<Value: Encodable>(_ value: Value, as name: String) {
         guard let client else { return }
         Task {
             do {
-                try await client.leave(wishes, as: MailboxNote.wishes)
-                Log.write("mailbox: left wishes for the pendant")
+                try await client.leave(value, as: name)
+                Log.write("mailbox: left \(name)")
             } catch {
                 controller?.setMailboxStatus((error as? MailboxError)?.text ?? error.localizedDescription, problem: true)
             }
         }
+    }
+
+    /// Leaves a firmware file for the phone to put on the pendant.
+    func sendFirmware(_ zip: URL, version: String) async throws {
+        guard let client else { throw MailboxError.refused("No mailbox") }
+        try await client.sendFirmware(zip, version: version)
     }
 
     /// Moves the mailbox to a new code. What is waiting under the old one is

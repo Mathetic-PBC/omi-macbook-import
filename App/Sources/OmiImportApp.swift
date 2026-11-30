@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import OmiImportCore
 import SwiftUI
 
@@ -42,14 +43,9 @@ private struct MenuContent: View {
         if let pendant = controller.pendant {
             Text(pendantLine(pendant))
         }
-        Text("Mailbox: \(controller.mailboxStatus ?? "Not set up")")
-        if let speech = controller.speechStatus { Text(speech) }
-        if let cloud = controller.cloudStatus { Text("Omi's cloud: \(cloud)") }
-        if let last = controller.settings.lastImport {
-            Text("Last arrival \(last.formatted(.relative(presentation: .named)))")
-        }
+        ForEach(Array(controller.statusLines.enumerated()), id: \.offset) { _, line in Text(line.text) }
         Divider()
-        Button("Open Omi Import") { AppDelegate.showWindow() }
+        Button("Open Engelbart Recorder") { AppDelegate.showWindow() }
             .keyboardShortcut("o")
         if let muted = controller.pendant?.muted {
             Button(muted ? "Unmute the Pendant" : "Mute the Pendant") { controller.wish { $0.muted = !muted } }
@@ -59,27 +55,51 @@ private struct MenuContent: View {
         Button("Open Folder") { controller.openFolder() }
             .disabled(controller.settings.destination == nil)
         Divider()
-        Button("Quit Omi Import") { NSApp.terminate(nil) }
+        Button("Quit Engelbart Recorder") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
 
     private func pendantLine(_ pendant: PendantReport) -> String {
-        guard pendant.connected else { return "Pendant: not with your phone" }
-        let state = pendant.muted == true ? "muted" : "recording"
-        return "Pendant: \(state)\(pendant.battery.map { ", \($0)%" } ?? "")"
+        guard pendant.connected else { return "Pendant away" }
+        let state = pendant.muted == true ? "Muted" : "Recording"
+        return "\(state)\(pendant.battery.map { " · \($0)%" } ?? "")"
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static var window: NSWindow?
+    private var themeWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .aqua)
+        Self.apply(ImportController.shared.settings.theme)
+        themeWatch = ImportController.shared.$settings.map(\.theme).removeDuplicates().sink { theme in
+            Task { @MainActor in Self.apply(theme) }
+        }
         #if DEBUG
         // A debug build only ever runs against a folder of its own.
         guard Paths.isOverridden else {
-            NSLog("Omi Import debug builds need OMI_IMPORT_HOME set. Exiting.")
+            NSLog("Engelbart Recorder debug builds need OMI_IMPORT_HOME set. Exiting.")
+            exit(0)
+        }
+        if let theme = ProcessInfo.processInfo.environment["OMI_IMPORT_THEME"].flatMap(Theme.init(rawValue:)) {
+            ImportController.shared.settings.theme = theme
+            Self.apply(theme)
+        }
+        // OMI_IMPORT_ARRANGE_ONCE=1: sets damaged recordings aside, arranges
+        // the notes, prints what it found, and quits.
+        if ProcessInfo.processInfo.environment["OMI_IMPORT_ARRANGE_ONCE"] == "1" {
+            let controller = ImportController.shared
+            controller.reloadLibrary(quarantine: true)
+            let pendant = controller.conversations.filter { !$0.fromCloud }
+            let cloud = controller.conversations.filter(\.fromCloud)
+            print("recordings: \(controller.recordings.count)")
+            print("conversations: \(pendant.count) from \(pendant.reduce(0) { $0 + $1.parts.count }) recordings; \(pendant.filter { $0.parts.count > 1 }.count) of more than one")
+            print("in engelbart: pendant \(pendant.filter(\.inEngelbart).count) of \(pendant.count), cloud \(cloud.filter(\.inEngelbart).count) of \(cloud.count)")
+            print("unnamed: \(controller.unnamed.count)")
+            for row in pendant.sorted(by: { $0.start < $1.start }) {
+                print("  \(row.id) parts \(row.parts.count) \(Int(row.seconds)) s speech \(Int(row.speech ?? -1)) \(row.verdict) \(row.note ?? "-")")
+            }
             exit(0)
         }
         if let path = ProcessInfo.processInfo.environment["OMI_IMPORT_SNAPSHOT"] {
@@ -110,6 +130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if controller.settings.destination == nil || controller.settings.mailbox == nil { Self.showWindow() }
     }
 
+    static func apply(_ theme: Theme) {
+        NSApp.appearance = theme.appearance
+        window?.appearance = theme.appearance
+    }
+
     /// Clicking the app again in Finder opens the window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         Self.showWindow()
@@ -120,17 +145,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if window == nil {
             let root = MainView().environmentObject(ImportController.shared)
             let made = NSWindow(contentViewController: NSHostingController(rootView: root))
-            made.title = "Omi Import"
+            made.title = "Engelbart Recorder"
             made.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             made.titlebarAppearsTransparent = true
             made.titleVisibility = .hidden
-            made.backgroundColor = .white
-            made.appearance = NSAppearance(named: .aqua)
+            made.appearance = ImportController.shared.settings.theme.appearance
             made.setContentSize(NSSize(width: 1080, height: 700))
             made.contentMinSize = NSSize(width: 900, height: 520)
             made.isReleasedWhenClosed = false
             made.center()
             made.setFrameAutosaveName("OmiImportMain")
+            made.backgroundColor = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.04, alpha: 1) : .white }
             window = made
         }
         if Headless.on {

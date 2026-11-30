@@ -7,9 +7,11 @@ IDENTITY := -
 endif
 
 BUILD := build
-APP := $(BUILD)/Build/Products/Release/OmiImport.app
-DEBUG_APP := $(BUILD)/Build/Products/Debug/OmiImport.app
-DEST := /Applications/OmiImport.app
+APP := $(BUILD)/Build/Products/Release/Engelbart Recorder.app
+DEBUG_APP := $(BUILD)/Build/Products/Debug/Engelbart Recorder.app
+DEST := /Applications/Engelbart Recorder.app
+# What the app was called before; removed on install so only one copy runs.
+OLD := /Applications/OmiImport.app
 XCODEBUILD := xcodebuild -project OmiImport.xcodeproj -scheme OmiImport -derivedDataPath $(BUILD) \
 	CODE_SIGN_IDENTITY="$(IDENTITY)" -quiet
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -39,7 +41,8 @@ test:
 # the build-folder copy in place of the one in /Applications.
 install: build
 	-pkill -x OmiImport
-	rm -rf "$(DEST)"
+	-pkill -x "Engelbart Recorder"
+	rm -rf "$(DEST)" "$(OLD)"
 	ditto "$(APP)" "$(DEST)"
 	-perl -e 'alarm 10; exec @ARGV' $(LSREGISTER) -u "$(CURDIR)/$(APP)" 2>/dev/null
 	rm -rf "$(APP)"
@@ -70,7 +73,7 @@ mailbox:
 	supabase functions deploy mailbox --no-verify-jwt --use-api
 
 uninstall:
-	-pkill -x OmiImport
+	-pkill -x "Engelbart Recorder"
 	rm -rf "$(DEST)"
 
 clean:

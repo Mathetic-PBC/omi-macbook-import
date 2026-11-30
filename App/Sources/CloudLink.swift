@@ -53,7 +53,7 @@ final class CloudLink {
         }
         if let notBefore, Date() < notBefore { return }
         running = true
-        controller.setCloudStatus("Checking Omi's cloud…")
+        controller.setCloudStatus("Checking")
         let base = base
         let layout = RecordingLayout(folder: folder)
         Task {
@@ -77,7 +77,7 @@ final class CloudLink {
         guard let controller else { return }
         controller.cloudChanged()
         let count = CloudState.load(from: layout.cloudStateURL).items.count
-        let copied = "\(count) conversation\(count == 1 ? "" : "s") copied"
+        let copied = "\(count) copied"
         func later(_ seconds: TimeInterval) -> String {
             notBefore = Date().addingTimeInterval(seconds)
             return notBefore!.formatted(date: .omitted, time: .shortened)
@@ -87,26 +87,26 @@ final class CloudLink {
             notBefore = nil
             Log.write("cloud: \(summary.added) new, \(summary.updated) changed, \(summary.requests) requests, history \(summary.historyComplete ? "complete" : "still going")")
             if summary.historyComplete {
-                controller.setCloudStatus("Up to date. \(copied).")
+                controller.setCloudStatus(copied)
             } else {
                 // The rest of the history comes a few pages at a time, inside the allowance.
-                controller.setCloudStatus("\(copied) so far. More at \(later(10 * 60)).")
+                controller.setCloudStatus("\(copied), more at \(later(10 * 60))")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10 * 60 + 1) { [weak self] in self?.sync() }
             }
         case .failure(CloudError.unauthorized):
             Log.write("cloud: key refused")
-            controller.setCloudStatus("Omi didn't accept this key.", problem: true)
+            controller.setCloudStatus("Key refused", problem: true)
         case .failure(CloudError.forbidden):
             Log.write("cloud: key lacks conversations:read")
-            controller.setCloudStatus("This key can't read conversations. Make one with conversations:read.", problem: true)
+            controller.setCloudStatus("Key lacks conversations:read", problem: true)
         case .failure(CloudError.rateLimited(let retryAfter)):
             let wait = max(60, retryAfter)
             Log.write("cloud: allowance used up, waiting \(Int(wait)) s")
-            controller.setCloudStatus("\(copied). Omi's hourly limit was reached; carrying on at \(later(wait)).")
+            controller.setCloudStatus("\(copied), more at \(later(wait))")
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + 1) { [weak self] in self?.sync() }
         case .failure(let error):
             Log.write("cloud: \(error)")
-            controller.setCloudStatus("Couldn't reach Omi's cloud. Trying again at \(later(5 * 60)).")
+            controller.setCloudStatus("Offline, trying at \(later(5 * 60))")
             DispatchQueue.main.asyncAfter(deadline: .now() + 5 * 60 + 1) { [weak self] in self?.sync() }
         }
         #if DEBUG

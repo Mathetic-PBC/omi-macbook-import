@@ -2,25 +2,39 @@ import AppKit
 import OmiImportCore
 import SwiftUI
 
-/// Every recording, newest first, and the one that is open: what was said,
-/// who said it, and a way to say who a voice is.
+/// Conversations under their days, newest first, from the pendant or from
+/// Omi's cloud; the one selected on the right, with what was said and who
+/// said it.
 struct RecordingsPane: View {
+    enum Source: String, CaseIterable {
+        case pendant, cloud
+        var title: String { self == .pendant ? "Pendant" : "Omi's cloud" }
+    }
+
     @EnvironmentObject private var controller: ImportController
     @Binding var selection: String?
+    @Binding var source: Source
     @State private var search = ""
+    @State private var expanded: Set<String> = []
+    /// A part clicked in the list: the transcript scrolls to it.
+    @State private var jump: String?
 
-    private var shown: [ImportController.Row] {
+    private var ofSource: [ConversationRow] {
+        controller.conversations.filter { $0.fromCloud == (source == .cloud) }
+    }
+
+    private var shown: [ConversationRow] {
         let words = search.lowercased().split(separator: " ").map(String.init)
-        guard !words.isEmpty else { return controller.rows }
-        return controller.rows.filter { row in
+        guard !words.isEmpty else { return ofSource }
+        return ofSource.filter { row in
             let names = row.speakers.map { controller.people.label($0) }.joined(separator: " ")
-            let said = controller.transcripts[row.file]?.lines.map(\.text).joined(separator: " ") ?? row.preview
-            let hay = "\(names) \(said) \(row.start.dayHeading)".lowercased()
+            let said = row.parts.compactMap { controller.transcripts[$0.file] }.flatMap(\.lines).map(\.text).joined(separator: " ")
+            let hay = "\(names) \(said) \(row.preview) \(row.start.dayHeading)".lowercased()
             return words.allSatisfy { hay.contains($0) }
         }
     }
 
-    private var days: [(day: Date, rows: [ImportController.Row])] {
+    private var days: [(day: Date, rows: [ConversationRow])] {
         let calendar = Calendar.current
         return Dictionary(grouping: shown) { calendar.startOfDay(for: $0.start) }
             .map { (day: $0.key, rows: $0.value.sorted { $0.start > $1.start }) }
@@ -30,42 +44,55 @@ struct RecordingsPane: View {
     var body: some View {
         HStack(spacing: 0) {
             list
-            Rectangle().fill(Palette.active).frame(width: 1)
+            Rectangle().fill(Palette.edge).frame(width: 1)
             SwiftUI.Group {
-                if let row = controller.rows.first(where: { $0.file == selection }) {
-                    RecordingDetail(row: row).id(row.file)
+                if let row = shown.first(where: { $0.id == selection }) {
+                    ConversationDetail(row: row, jump: $jump).id(row.id)
                 } else {
-                    Text(controller.rows.isEmpty ? empty : "Choose a recording.")
+                    Text(ofSource.isEmpty ? empty : "")
                         .foregroundStyle(Palette.grey)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear { if selection == nil { selection = controller.rows.first?.file } }
-        .onChange(of: controller.rows.first?.file) { _, newest in
-            if selection == nil { selection = newest }
+        .onAppear {
+            keepSelection()
+            #if DEBUG
+            // OMI_IMPORT_EXPAND=1: a snapshot shows the selected conversation's parts.
+            if ProcessInfo.processInfo.environment["OMI_IMPORT_EXPAND"] == "1" {
+                DispatchQueue.main.async { if let selection { expanded.insert(selection) } }
+            }
+            #endif
         }
+        .onChange(of: shown.map(\.id)) { _, _ in keepSelection() }
+        .onChange(of: selection) { _, _ in Player.shared.stop() }
+    }
+
+    /// The selection stays while its conversation is in the list; otherwise
+    /// the newest one shown is selected.
+    private func keepSelection() {
+        if selection == nil || !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id }
     }
 
     private var empty: String {
-        if controller.settings.destination == nil { return "Choose a folder in Setup first." }
-        if controller.settings.mailbox == nil { return "Add the mailbox in Setup, then pair your phone." }
-        return "Nothing yet. Recordings arrive here by themselves."
+        if controller.settings.destination == nil { return "Choose a folder in Setup" }
+        if source == .cloud { return controller.cloudConnected ? "Nothing copied yet" : "No developer key in Setup" }
+        if controller.settings.mailbox == nil { return "Pair your phone in Setup" }
+        return "Nothing yet"
     }
 
     private var list: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
+            Segmented(selection: $source, options: Source.allCases.map { ($0, $0.title) })
+                .padding(.top, 30)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(Palette.grey)
-                TextField("Search what was said", text: $search).textFieldStyle(.plain)
+                TextField("", text: $search).textFieldStyle(.plain).placeholder("Search", when: search.isEmpty)
             }
             .padding(.horizontal, 12)
             .frame(height: 32)
             .background(RoundedRectangle(cornerRadius: 16).fill(Palette.tint))
-            .padding(.horizontal, 12)
-            .padding(.top, 30)
-            .padding(.bottom, 8)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -77,41 +104,113 @@ struct RecordingsPane: View {
                             .padding(.top, 14)
                             .padding(.bottom, 4)
                         ForEach(day.rows) { row in
-                            Button { selection = row.file } label: { RecordingRow(row: row) }
-                                .buttonStyle(.plain)
-                                .row(selected: selection == row.file)
+                            Button { selection = row.id } label: {
+                                ConversationRowView(row: row, open: expanded.contains(row.id)) {
+                                    if expanded.contains(row.id) { expanded.remove(row.id) } else { expanded.insert(row.id) }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .row(selected: selection == row.id)
+                            if expanded.contains(row.id) {
+                                ForEach(row.parts) { part in
+                                    Button {
+                                        selection = row.id
+                                        jump = part.file
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Text(part.start.clockSeconds).monospacedDigit()
+                                            Spacer()
+                                            Text(RecordingLayout.length(part.seconds))
+                                        }
+                                        .font(.small)
+                                        .foregroundStyle(Palette.dim)
+                                        .padding(.leading, 30)
+                                        .padding(.trailing, 10)
+                                        .frame(height: 26)
+                                        .row()
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                 }
-                .padding(.horizontal, 8)
                 .padding(.bottom, 12)
             }
         }
-        .frame(width: 300)
+        .padding(.horizontal, 10)
+        .frame(width: 310)
     }
 }
 
-private struct RecordingRow: View {
-    @EnvironmentObject private var controller: ImportController
-    var row: ImportController.Row
+/// Two or three choices side by side, the chosen one filled.
+struct Segmented<Value: Hashable>: View {
+    @Binding var selection: Value
+    var options: [(Value, String)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(row.start.formatted(date: .omitted, time: .shortened)).font(.label)
-                if row.seconds > 0 { Text(RecordingLayout.length(row.seconds)).foregroundStyle(Palette.grey) }
-                Spacer()
-                if controller.transcribing == row.file {
-                    ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 14, height: 14)
-                } else if row.fromCloud {
-                    Image(systemName: "cloud").font(.system(size: 11)).foregroundStyle(Palette.grey)
+        HStack(spacing: 2) {
+            ForEach(options, id: \.0) { value, title in
+                Button { selection = value } label: {
+                    Text(title)
+                        .font(.small.weight(selection == value ? .medium : .regular))
+                        .foregroundStyle(selection == value ? Palette.ink : Palette.grey)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 26)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(selection == value ? Palette.page : Color.clear))
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
-            if !row.speakers.isEmpty {
-                Text(row.speakers.map { controller.people.label($0) }.joined(separator: ", "))
-                    .lineLimit(1)
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Palette.tint))
+    }
+}
+
+private struct ConversationRowView: View {
+    @EnvironmentObject private var controller: ImportController
+    var row: ConversationRow
+    var open: Bool
+    var toggle: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(row.fromCloud ? row.start.clock : row.timeRange)
+                        .font(.label)
+                        .monospacedDigit()
+                    if row.seconds > 0 { Text(RecordingLayout.length(row.seconds)).foregroundStyle(Palette.grey) }
+                    Spacer(minLength: 4)
+                    if row.parts.contains(where: { controller.transcribing == $0.file }) {
+                        ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14)
+                    } else if !row.inEngelbart {
+                        Image(systemName: "eye.slash").font(.system(size: 10)).foregroundStyle(Palette.faint)
+                            .help("Not in Engelbart")
+                    }
+                }
+                if !row.speakers.isEmpty {
+                    Text(row.speakers.map { controller.people.label($0) }.joined(separator: ", ")).lineLimit(1)
+                }
+                Text(summary).font(.small).foregroundStyle(Palette.grey).lineLimit(1)
             }
-            Text(summary).font(.small).foregroundStyle(Palette.grey).lineLimit(1)
+            .opacity(row.inEngelbart ? 1 : 0.6)
+            if row.parts.count > 1 {
+                Button(action: toggle) {
+                    HStack(spacing: 2) {
+                        Text("\(row.parts.count)").font(.small)
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                    .foregroundStyle(Palette.grey)
+                    .frame(height: 20)
+                    .padding(.horizontal, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(open ? "Hide parts" : "Show parts")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
@@ -120,68 +219,111 @@ private struct RecordingRow: View {
 
     private var summary: String {
         if !row.preview.isEmpty { return row.preview }
-        if controller.transcribing == row.file { return "Transcribing" }
-        return row.transcribed ? "No speech" : "Not transcribed yet"
+        if row.parts.contains(where: { controller.transcribing == $0.file }) { return "Transcribing" }
+        if row.parts.allSatisfy(\.transcribed) { return "No speech" }
+        return controller.settings.transcribe ? "Waiting" : "Not transcribed"
     }
 }
 
-// MARK: - One recording
+extension ConversationRow {
+    /// "10:45–11:17", or one time for something short.
+    var timeRange: String {
+        guard end.timeIntervalSince(start) >= 60, end.clock != start.clock else { return start.clock }
+        return "\(start.clock)–\(end.clock)"
+    }
+}
 
-private struct RecordingDetail: View {
+// MARK: - One conversation
+
+private struct ConversationDetail: View {
     @EnvironmentObject private var controller: ImportController
     @ObservedObject private var player = Player.shared
-    var row: ImportController.Row
-    @State private var naming: Int?
-    @State private var cloudNote = ""
+    var row: ConversationRow
+    @Binding var jump: String?
+    @State private var naming: String?
+    @State private var confirmingTrash = false
 
-    private var transcript: Transcript? { controller.transcripts[row.file] }
+    /// Every line of every part, in time order, with where it is from.
+    private var said: [Said] {
+        row.parts.flatMap { part -> [Said] in
+            guard let transcript = controller.transcripts[part.file] else { return [] }
+            return transcript.lines.enumerated().map { Said(part: part, transcript: transcript, index: $0.offset, line: $0.element) }
+        }
+        .sorted { $0.at < $1.at }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                header
-                if row.fromCloud {
-                    Text(cloudNote).textSelection(.enabled).frame(maxWidth: 640, alignment: .leading)
-                } else if let transcript {
-                    if !transcript.voices.isEmpty { voices(transcript) }
-                    if transcript.lines.isEmpty {
-                        Text("No speech found.").foregroundStyle(Palette.grey)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    header
+                    if row.fromCloud {
+                        CloudNote(text: controller.noteText(row))
+                    } else if row.parts.contains(where: { controller.transcripts[$0.file] != nil }) {
+                        voices
+                        lines
                     } else {
-                        lines(transcript)
+                        waiting
                     }
-                } else {
-                    waiting
                 }
+                .padding(.horizontal, 32)
+                .padding(.top, 34)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 32)
-            .padding(.top, 34)
-            .padding(.bottom, 32)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear { scroll(proxy) }
+            .onChange(of: jump) { _, _ in scroll(proxy) }
         }
-        .onAppear(perform: loadCloudNote)
+        .confirmationDialog("Move this conversation to the Trash?", isPresented: $confirmingTrash) {
+            Button("Move to Trash", role: .destructive) { controller.trash(row) }
+        }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy) {
+        guard let jump else { return }
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(jump, anchor: .top) }
+        DispatchQueue.main.async { self.jump = nil }
     }
 
     private var header: some View {
-        HStack(alignment: .top) {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(row.start.formatted(.dateTime.weekday(.wide).day().month(.wide).hour().minute()))
-                    .font(.heading)
-                Text(subtitle).foregroundStyle(Palette.grey)
+                Text(row.fromCloud ? row.preview : row.start.dayHeading).font(.heading).lineLimit(2)
+                Text(subtitle).foregroundStyle(Palette.grey).monospacedDigit()
             }
-            Spacer()
-            if let audio = controller.audioURL(row.file) {
-                Button {
-                    player.toggle(audio, file: row.file, from: 0, to: nil)
-                } label: {
-                    Label(player.isPlaying(row.file) ? "Stop" : "Play", systemImage: player.isPlaying(row.file) ? "stop.fill" : "play.fill")
+            controls
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            if !row.fromCloud, row.parts.contains(where: { controller.audioURL($0.file) != nil }) {
+                Button { playOrPause() } label: {
+                    Label(player.isPlaying(row.id) ? "Pause" : "Play", systemImage: player.isPlaying(row.id) ? "pause.fill" : "play.fill")
+                        .frame(minWidth: 64)
                 }
                 .buttonStyle(QuietButton())
             }
+            HStack(spacing: 8) {
+                Text("In Engelbart").foregroundStyle(row.edited ? Palette.grey : Palette.ink)
+                InkToggle(isOn: Binding(get: { row.inEngelbart }, set: { controller.choose($0, for: row) }))
+                    .disabled(row.edited)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.tint))
+            .help(row.edited ? "Its note was edited, so it stays where it is" : "")
             Menu {
-                Button("Show in Finder") { controller.reveal(row.file) }
-                if !row.fromCloud, controller.audioURL(row.file) != nil {
-                    Button("Transcribe Again") { controller.transcribeAgain(row.file) }
+                if let note = row.note { Button("Show Note in Finder") { controller.reveal(note) } }
+                if !row.fromCloud {
+                    Button("Show Audio in Finder") { controller.reveal(row.parts[0].file) }
+                    Button("Transcribe Again") { controller.transcribeAgain(row.files) }
                 }
+                if row.verdict == .chosen || row.verdict == .leftOut {
+                    Button("Follow the Rule") { controller.choose(nil, for: row) }
+                }
+                Divider()
+                Button("Move to Trash…") { confirmingTrash = true }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 20, height: 20)
             }
@@ -189,57 +331,96 @@ private struct RecordingDetail: View {
             .menuIndicator(.hidden)
             .frame(width: 32, height: 32)
             .background(RoundedRectangle(cornerRadius: 8).fill(Palette.tint))
+            Spacer()
         }
     }
 
     private var subtitle: String {
-        var parts: [String] = []
+        var parts: [String] = [row.fromCloud ? "\(row.start.dayHeading), \(row.start.clock)" : row.timeRange]
         if row.seconds > 0 { parts.append(RecordingLayout.length(row.seconds)) }
-        parts.append(row.fromCloud ? "from Omi's cloud" : "from the pendant")
+        if row.parts.count > 1 { parts.append("\(row.parts.count) parts") }
+        if let speech = row.speech, !row.fromCloud, controller.settings.transcribe { parts.append("\(RecordingLayout.length(speech)) speech") }
+        if row.media { parts.append("TV") }
+        if row.fromCloud { parts.append("Omi's cloud") }
         return parts.joined(separator: " · ")
+    }
+
+    private func playOrPause() {
+        if player.owner == row.id {
+            player.pause(!player.paused)
+        } else {
+            play(from: row.parts[0].file, at: 0)
+        }
+    }
+
+    /// Plays from a point in one part to the end of the conversation.
+    private func play(from file: String, at seconds: Double) {
+        guard let first = row.parts.firstIndex(where: { $0.file == file }) else { return }
+        let stretches = row.parts[first...].enumerated().compactMap { offset, part -> Player.Stretch? in
+            controller.audioURL(part.file).map { Player.Stretch(url: $0, file: part.file, from: offset == 0 ? seconds : 0, to: nil) }
+        }
+        player.play(stretches, owner: row.id)
     }
 
     private var waiting: some View {
         HStack(spacing: 10) {
-            if controller.transcribing == row.file {
+            if row.parts.contains(where: { controller.transcribing == $0.file }) {
                 ProgressView().controlSize(.small)
-                Text(controller.speechStatus ?? "Transcribing").foregroundStyle(Palette.grey)
-            } else if controller.audioURL(row.file) == nil {
-                Text("The audio is no longer in the folder.").foregroundStyle(Palette.grey)
+                Text("Transcribing").foregroundStyle(Palette.grey)
+            } else if row.parts.allSatisfy({ controller.audioURL($0.file) == nil }) {
+                Text("Audio gone from the folder").foregroundStyle(Palette.grey)
             } else if controller.settings.transcribe {
-                Text("Waiting to be transcribed.").foregroundStyle(Palette.grey)
+                Text("Waiting to be transcribed").foregroundStyle(Palette.grey)
             } else {
-                Text("Transcribing is off.").foregroundStyle(Palette.grey)
-                Button("Transcribe This One") {
+                Button("Transcribe") {
                     controller.setTranscribe(true)
-                    controller.transcribeAgain(row.file)
+                    controller.transcribeAgain(row.files)
                 }
                 .buttonStyle(QuietButton())
             }
         }
     }
 
-    /// The voices in the recording, each a chip that takes a name.
-    private func voices(_ transcript: Transcript) -> some View {
+    private struct Chip: Identifiable {
+        /// The person, or "" for everyone not matched to anybody.
+        var id: String
+        var seconds: Double
+    }
+
+    /// One chip a person heard here, most heard first, then one for all the
+    /// voices nobody was matched to. Those are named from their lines.
+    private var chips: [Chip] {
+        var seconds: [String: Double] = [:]
+        for part in row.parts {
+            for voice in controller.transcripts[part.file]?.voices ?? [] { seconds[voice.person, default: 0] += voice.seconds }
+        }
+        let unknown = seconds.removeValue(forKey: "") ?? 0
+        let people = seconds.map { Chip(id: $0.key, seconds: $0.value) }.sorted { $0.seconds > $1.seconds }
+        return unknown >= 1 ? people + [Chip(id: "", seconds: unknown)] : people
+    }
+
+    private var voices: some View {
         FlowLayout(spacing: 6) {
-            ForEach(Array(transcript.voices.enumerated()), id: \.offset) { index, voice in
-                let person = controller.people[voice.person]
-                Button { naming = index } label: {
+            ForEach(chips) { chip in
+                let named = controller.people[chip.id]?.name != nil
+                Button { naming = chip.id } label: {
                     HStack(spacing: 5) {
-                        Text(controller.people.label(voice.person))
-                            .foregroundStyle(person?.name == nil ? Palette.dim : Palette.ink)
-                        Text(RecordingLayout.length(voice.seconds)).foregroundStyle(Palette.grey)
+                        Text(controller.people.label(chip.id)).foregroundStyle(named || chip.id.isEmpty ? Palette.ink : Palette.blue)
+                        Text(RecordingLayout.length(chip.seconds)).foregroundStyle(Palette.grey)
                     }
                     .font(.small)
                     .padding(.horizontal, 10)
                     .frame(height: 26)
-                    .background(Capsule().fill(person?.name == nil ? Palette.blueWash : Palette.tint))
+                    .background(Capsule().fill(named || chip.id.isEmpty ? Palette.tint : Palette.blueWash))
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: Binding(get: { naming == index }, set: { if !$0 { naming = nil } }), arrowEdge: .bottom) {
-                    NamePicker(current: person?.name ?? "") { name in
+                .disabled(chip.id.isEmpty)
+                .help(chip.id.isEmpty ? "Click a line's name to say who it is" : "")
+                .popover(isPresented: Binding(get: { naming == chip.id && !chip.id.isEmpty }, set: { if !$0 { naming = nil } }),
+                         arrowEdge: .bottom) {
+                    NamePicker(current: controller.people[chip.id]?.name ?? "") { name in
                         naming = nil
-                        controller.assign(voice: index, in: row.file, to: name)
+                        controller.rename(person: chip.id, to: name)
                     }
                     .environmentObject(controller)
                 }
@@ -247,82 +428,144 @@ private struct RecordingDetail: View {
         }
     }
 
-    private func lines(_ transcript: Transcript) -> some View {
-        LazyVStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(transcript.lines.enumerated()), id: \.offset) { index, line in
-                TranscriptLine(row: row, transcript: transcript, index: index, line: line)
+    private var lines: some View {
+        let all = said
+        return LazyVStack(alignment: .leading, spacing: 2) {
+            if all.isEmpty { Text("No speech").foregroundStyle(Palette.grey) }
+            ForEach(Array(all.enumerated()), id: \.element.id) { offset, item in
+                let firstOfPart = offset == 0 || all[offset - 1].part.file != item.part.file
+                TranscriptLine(item: item, playing: isHeard(item)) {
+                    if isHeard(item) {
+                        player.pause(!player.paused)
+                    } else {
+                        play(from: item.part.file, at: item.line.start)
+                    }
+                }
+                .padding(.top, firstOfPart && offset > 0 ? 14 : 0)
+                .id(firstOfPart ? item.part.file : item.id)
             }
         }
         .frame(maxWidth: 680, alignment: .leading)
     }
 
-    private func loadCloudNote() {
-        guard row.fromCloud, let folder = controller.settings.destinationURL else { return }
-        cloudNote = (try? String(contentsOf: folder.appendingPathComponent(row.file), encoding: .utf8)) ?? ""
+    private func isHeard(_ item: Said) -> Bool {
+        player.owner == row.id && player.file == item.part.file
+            && player.seconds >= item.line.start && player.seconds < max(item.line.end, item.line.start + 0.5)
     }
+}
+
+/// A note copied from Omi's cloud, without what the header above already
+/// says: the title and the list of facts under it. Headings and bold names
+/// are drawn, not shown as marks.
+private struct CloudNote: View {
+    var text: String
+
+    private var blocks: [String] {
+        var lines = text.components(separatedBy: "\n")
+        if lines.first?.hasPrefix("# ") == true { lines.removeFirst() }
+        while let first = lines.first, first.isEmpty || first.hasPrefix("- ") { lines.removeFirst() }
+        return lines.joined(separator: "\n").components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                if block.hasPrefix("## ") {
+                    Text(block.dropFirst(3)).font(.label).foregroundStyle(Palette.grey).padding(.top, 6)
+                } else {
+                    Text((try? AttributedString(markdown: block, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                         ?? AttributedString(block))
+                        .lineSpacing(3)
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: 640, alignment: .leading)
+    }
+}
+
+/// One line said, with the part it is from.
+struct Said: Identifiable {
+    var part: ConversationRow.Part
+    var transcript: Transcript
+    var index: Int
+    var line: Transcript.Line
+    var id: String { "\(part.file)#\(index)" }
+    var at: Date { part.start.addingTimeInterval(line.start) }
 }
 
 private struct TranscriptLine: View {
     @EnvironmentObject private var controller: ImportController
     @ObservedObject private var player = Player.shared
-    var row: ImportController.Row
-    var transcript: Transcript
-    var index: Int
-    var line: Transcript.Line
+    var item: Said
+    var playing: Bool
+    var press: () -> Void
     @State private var hovering = false
-
-    private var playing: Bool { player.isPlaying(row.file, at: line.start) }
+    @State private var naming = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Button {
-                guard let audio = controller.audioURL(row.file) else { return }
-                player.toggle(audio, file: row.file, from: line.start, to: line.end + 0.3)
-            } label: {
+            Button(action: press) {
                 HStack(spacing: 4) {
-                    Image(systemName: playing ? "stop.fill" : "play.fill")
+                    Image(systemName: playing && !player.paused ? "pause.fill" : "play.fill")
                         .font(.system(size: 8))
                         .opacity(hovering || playing ? 1 : 0)
-                    Text(Self.clock.string(from: row.start.addingTimeInterval(line.start)))
+                    Text(item.at.clockSeconds)
                         .font(.system(size: 12, design: .monospaced))
                 }
                 .foregroundStyle(playing ? Palette.blue : Palette.grey)
                 .frame(width: 76, alignment: .trailing)
             }
             .buttonStyle(.plain)
-            .disabled(controller.audioURL(row.file) == nil)
+            .disabled(controller.audioURL(item.part.file) == nil)
 
-            (Text(name).font(.label) + Text("  ") + Text(line.text))
+            // The name says who; clicking it says someone else.
+            Button { naming = true } label: {
+                Text(name)
+                    .font(.label)
+                    .foregroundStyle(known ? Palette.ink : person.isEmpty ? Palette.grey : Palette.blue)
+                    .lineLimit(1)
+                    .frame(width: 92, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $naming, arrowEdge: .bottom) {
+                NamePicker(current: currentName) { typed in
+                    naming = false
+                    controller.assign(voice: item.line.voice, in: item.part.file, to: typed)
+                }
+                .environmentObject(controller)
+            }
+
+            Text(item.line.text)
                 .lineSpacing(3)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 5)
         .padding(.horizontal, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(hovering ? Palette.hover : Color.clear))
+        .background(RoundedRectangle(cornerRadius: 8).fill(playing ? Palette.blueWash : hovering ? Palette.hover : Color.clear))
         .onHover { hovering = $0 }
         .contextMenu {
             // A line the model gave to the wrong voice.
-            ForEach(Array(transcript.voices.enumerated()), id: \.offset) { voice, entry in
-                Button("This Line Is \(controller.people.label(entry.person))") {
-                    controller.setVoice(ofLine: index, in: row.file, to: voice)
+            ForEach(Array(item.transcript.voices.enumerated()), id: \.offset) { voice, entry in
+                Button("Said by \(controller.people.label(entry.person))") {
+                    controller.setVoice(ofLine: item.index, in: item.part.file, to: voice)
                 }
-                .disabled(voice == line.voice)
+                .disabled(voice == item.line.voice)
             }
         }
     }
 
-    private var name: String {
-        transcript.voices.indices.contains(line.voice) ? controller.people.label(transcript.voices[line.voice].person) : "Unknown"
+    private var person: String {
+        let voices = item.transcript.voices
+        return voices.indices.contains(item.line.voice) ? voices[item.line.voice].person : ""
     }
 
-    /// The time of day as the notes write it.
-    private static let clock: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
+    private var name: String { controller.people.label(person) }
+    private var currentName: String { controller.people[person]?.name ?? "" }
+    private var known: Bool { controller.people[person]?.name != nil }
 }
 
 /// Says who a voice is: type a name, or pick someone already known.
@@ -344,7 +587,8 @@ struct NamePicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Who is this?", text: $name)
+            TextField("", text: $name)
+                .placeholder("Who's this?", when: name.isEmpty)
                 .filled()
                 .focused($focused)
                 .onSubmit { if !name.trimmingCharacters(in: .whitespaces).isEmpty { choose(name) } }
@@ -363,7 +607,7 @@ struct NamePicker: View {
         .foregroundStyle(Palette.ink)
         .padding(10)
         .frame(width: 230)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(controller.settings.theme.scheme)
         .onAppear {
             name = current
             focused = true

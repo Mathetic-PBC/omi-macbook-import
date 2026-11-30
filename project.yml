@@ -24,6 +24,8 @@ targets:
       - path: App/Sources
       - path: App/Resources/engelbart-library.cjs
         buildPhase: resources
+      - path: App/Resources/AppIcon.icns
+        buildPhase: resources
     dependencies:
       - package: OmiImportCore
       - package: OmiSpeech
@@ -33,7 +35,9 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Omi Import
+        CFBundleDisplayName: Engelbart Recorder
+        CFBundleName: Engelbart Recorder
+        CFBundleIconFile: AppIcon
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
@@ -42,7 +46,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mathetic.OmiImport
-        PRODUCT_NAME: OmiImport
+        # What it is called; the identifier, keychain items and data folder
+        # keep the old name so nothing is lost.
+        PRODUCT_NAME: Engelbart Recorder
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"

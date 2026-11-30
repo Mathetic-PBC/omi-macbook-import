@@ -74,19 +74,23 @@ public struct Quarantine {
         return toc & 0x07 == 0 && OpusPacket.samples(packet) == 960
     }
 
+    /// Whether a recording could have begun then.
+    public static func isPossible(_ start: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        start >= earliest && start <= latest(now: now, calendar: calendar)
+    }
+
     /// Why this recording is damaged, or nil when it is sound. Audio that
-    /// isn't there can't be judged and is left alone.
+    /// isn't there can't be judged by its shape, only by its date.
     public static func reason(start: Date, audio: URL, now: Date = Date(), calendar: Calendar = .current) -> Reason? {
         guard FileManager.default.fileExists(atPath: audio.path) else {
-            return start < earliest || start > latest(now: now, calendar: calendar) ? .date : nil
+            return isPossible(start, now: now, calendar: calendar) ? nil : .date
         }
         let packets = (try? OggPackets.read(audio)) ?? nil
         guard let packets else { return .shape }
         // The first two packets are the Opus headers (RFC 7845 §5).
         let sound = packets.dropFirst(2)
         if sound.isEmpty || !sound.allSatisfy(isPendantFrame) { return .shape }
-        if start < earliest || start > latest(now: now, calendar: calendar) { return .date }
-        return nil
+        return isPossible(start, now: now, calendar: calendar) ? nil : .date
     }
 
     /// What `run` would move, without moving it.
