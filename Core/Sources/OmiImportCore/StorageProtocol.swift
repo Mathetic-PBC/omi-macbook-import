@@ -72,6 +72,19 @@ public enum StorageReply: Equatable {
     public static let outOfRange: UInt8 = 10
     public static let ringMismatch: UInt8 = 11
 
+    /// A short name for logs.
+    public var kind: String {
+        switch self {
+        case .ack(let status): "ACK \(status)"
+        case .info: "INFO"
+        case .readBegin: "READ_BEGIN"
+        case .data(let bytes): "DATA (\(bytes.count) bytes)"
+        case .done(let status, let next): "DONE \(status) next \(next)"
+        case .liveMark: "live mark"
+        case .unknown(let bytes): "unknown \(bytes.prefix(4).map { String(format: "%02x", $0) }.joined())"
+        }
+    }
+
     public static func parse(_ data: Data) -> StorageReply {
         let bytes = [UInt8](data)
         guard let tag = bytes.first else { return .unknown(data) }

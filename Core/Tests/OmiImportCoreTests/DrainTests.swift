@@ -249,6 +249,35 @@ final class DrainTests: XCTestCase {
         XCTAssertEqual(RecordJournal(folder: folder, key: "ring-test").load().map(\.bytes), records)
     }
 
+    /// The rest of a transfer started before this run (the app was killed
+    /// mid-copy) arrives as DATA nobody asked for, starting mid-record. It
+    /// is kept, realigned, in its own journal.
+    func testDataFromAnEarlierRunIsKept() throws {
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 20)
+        let blob = records.reduce(into: Data()) { $0.append($1) }
+        let cut = 444 * 3 + 100 // the app died a few records and a bit in
+        var events: [DrainSession.Event] = []
+        let ring = RecordJournal(folder: folder, key: "ring-test")
+        let orphans = RecordJournal(folder: folder, key: "orphan-test")
+        let pendant = FakePendant(modern: false) // nothing left in the ring itself
+        let session = DrainSession(window: 50, send: { pendant.write($0) }, journalFor: { _ in ring },
+                                   orphanJournal: { orphans }, events: { events.append($0) })
+        var queue: [Data] = []
+        pendant.deliver = { queue.append($0) }
+        session.start()
+        // The leftover transfer's notifications come in before INFO's reply.
+        var offset = cut
+        while offset < blob.count {
+            let end = min(offset + 240, blob.count)
+            queue.insert(Data([0x03]) + blob[offset..<end], at: queue.count - 1)
+            offset = end
+        }
+        while !queue.isEmpty { session.received(queue.removeFirst()) }
+        XCTAssertEqual(events.last, .caughtUp(copied: 0))
+        let kept = orphans.load().map(\.bytes)
+        XCTAssertEqual(kept, Array(records[4...]))
+    }
+
     /// Damaged storage read back as records is set aside, not journaled.
     func testDamagedRecordsAreSetAside() throws {
         let pendant = FakePendant(modern: false)

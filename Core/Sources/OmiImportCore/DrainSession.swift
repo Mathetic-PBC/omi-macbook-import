@@ -23,6 +23,8 @@ public final class DrainSession {
         /// Every record is copied: the pendant has nothing unread.
         case caughtUp(copied: Int)
         case failed(String)
+        /// Something worth a line in the log: a reply that wasn't expected.
+        case note(String)
     }
 
     private enum Phase: Equatable {
@@ -32,6 +34,17 @@ public final class DrainSession {
         case reading(start: UInt64)
         case awaitingAdvance
         case finished
+
+        var name: String {
+            switch self {
+            case .idle: "idle"
+            case .awaitingInfo: "waiting for INFO"
+            case .awaitingBegin: "waiting for READ_BEGIN"
+            case .reading: "reading"
+            case .awaitingAdvance: "waiting for the ADVANCE's ACK"
+            case .finished: "finished"
+            }
+        }
     }
 
     /// The official app reads 2700 records (about 1.2 MB) at a time.
@@ -39,6 +52,12 @@ public final class DrainSession {
 
     private let send: (Data) -> Void
     private let journalFor: (RingInfo) -> RecordJournal
+    private let orphanJournal: (() -> RecordJournal)?
+    /// DATA that arrived outside a READ of ours: the rest of a transfer an
+    /// earlier run started (the app was killed or restarted mid-copy). On
+    /// 3.0.21 the pendant has already freed those records, so this is the
+    /// only copy.
+    private var orphan = Data()
     private let events: (Event) -> Void
     private let window: UInt32
 
@@ -51,6 +70,8 @@ public final class DrainSession {
     private var copied = 0
     private var emptyWindows = 0
     private var readAt = Date()
+    private var refusals = 0
+    private var notes = 0
     public private(set) var lastActivity = Date()
     /// What the pendant last said it holds.
     public var latest: RingInfo? { info }
@@ -58,10 +79,12 @@ public final class DrainSession {
     public init(window: UInt32 = DrainSession.window,
                 send: @escaping (Data) -> Void,
                 journalFor: @escaping (RingInfo) -> RecordJournal,
+                orphanJournal: (() -> RecordJournal)? = nil,
                 events: @escaping (Event) -> Void) {
         self.window = window
         self.send = send
         self.journalFor = journalFor
+        self.orphanJournal = orphanJournal
         self.events = events
     }
 
@@ -80,14 +103,61 @@ public final class DrainSession {
     }
 
     private func finish(_ event: Event) {
+        keepOrphans()
         phase = .finished
         events(event)
     }
 
+    /// Saves orphaned DATA as records. Notifications don't line up with
+    /// records and the first one seen may start mid-record, so the alignment
+    /// is found by trying every offset and keeping the one that yields the
+    /// most sound records; anything else is set aside.
+    private func keepOrphans() {
+        guard !orphan.isEmpty, let orphanJournal else { orphan = Data(); return }
+        let bytes = orphan
+        orphan = Data()
+        let size = PendantRecord.size
+        guard bytes.count >= size else { return }
+        func records(at offset: Int) -> [PendantRecord] {
+            stride(from: offset, through: bytes.count - size, by: size).map {
+                PendantRecord(seq: 0, bytes: bytes.subdata(in: $0..<($0 + size)))
+            }
+        }
+        var best = (offset: 0, sound: -1)
+        for offset in 0..<size {
+            let sound = records(at: offset).filter { $0.isSound() }.count
+            if sound > best.sound { best = (offset, sound) }
+        }
+        let journal = orphanJournal()
+        let first = journal.nextSeq ?? 0
+        let found = records(at: best.offset).enumerated().map {
+            PendantRecord(seq: first + UInt64($0.offset), bytes: $0.element.bytes)
+        }
+        let sound = found.filter { $0.isSound() }
+        journal.reject(found.filter { !$0.frames.isEmpty && !$0.isSound() })
+        try? journal.append(sound)
+        if let last = found.last { try? journal.markHandled(through: last.seq) }
+        events(.note("kept \(sound.count) records sent outside a READ (\(bytes.count) bytes, offset \(best.offset))"))
+    }
+
     public func received(_ data: Data) {
         guard phase != .finished else { return }
-        lastActivity = Date()
         let reply = StorageReply.parse(data)
+        // Only a reply that moves things on counts as the pendant answering;
+        // a stream of anything else must not hold off the timeout.
+        switch (phase, reply) {
+        case (.awaitingInfo, .info), (.awaitingBegin, .readBegin), (.awaitingBegin, .ack),
+             (.reading, .data), (.reading, .done), (.awaitingAdvance, .ack):
+            lastActivity = Date()
+        default:
+            if case .data(let bytes) = reply, orphanJournal != nil {
+                if orphan.count < 4 * 1024 * 1024 { orphan.append(bytes) }
+                lastActivity = Date() // the pendant is busy sending; let it finish
+            } else if notes < 12 {
+                notes += 1
+                events(.note("unexpected \(reply.kind) while \(phase.name)"))
+            }
+        }
         switch (phase, reply) {
         case (.awaitingInfo, .info(let info)):
             handle(info)
@@ -100,9 +170,11 @@ public final class DrainSession {
             break
 
         case (.awaitingBegin, .readBegin(let start, _)):
+            keepOrphans()
             buffer = Data()
             pending = []
             readAt = Date()
+            refusals = 0
             phase = .reading(start: start)
 
         case (.awaitingBegin, .ack(0)):
@@ -110,8 +182,14 @@ public final class DrainSession {
             break
 
         case (.awaitingBegin, .ack(let status)):
-            // 9: a transfer is already running (one left over from before);
-            // 10: the start is no longer in the ring. Either way, start over.
+            // 9: a transfer is already running (one left over from before,
+            // e.g. by an app that was killed mid-copy); 10: the start is no
+            // longer in the ring. Either way, start over, a few times.
+            refusals += 1
+            guard refusals <= 6 else {
+                finish(.failed("The pendant refused to send its storage (code \(status), \(refusals) times)."))
+                return
+            }
             if status == StorageReply.notReady { send(StorageCommand.stop()) }
             askForInfo()
 
@@ -246,6 +324,7 @@ public final class DrainSession {
     /// The connection dropped. What is in the journal stays; a window that
     /// was still arriving is saved as far as it got.
     public func connectionLost() {
+        keepOrphans()
         if case .reading = phase, !pending.isEmpty, let journal {
             let audible = pending.filter { !$0.frames.isEmpty }
             journal.reject(audible.filter { !$0.isSound() })

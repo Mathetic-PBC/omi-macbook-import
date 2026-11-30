@@ -437,6 +437,7 @@ final class PendantLink: NSObject {
                 self?.ringKey = key
                 return RecordJournal(folder: layout.stateFolder, key: key)
             },
+            orphanJournal: { [tag] in RecordJournal(folder: layout.stateFolder, key: "orphan-\(tag)") },
             events: { [weak self] event in self?.handle(event) })
         session = drain
         drain.start()
@@ -503,6 +504,8 @@ final class PendantLink: NSObject {
             }
             behind = false
             finishCopy(nextIn: Self.interval)
+        case .note(let text):
+            Log.write("copy: \(text)")
         case .failed(let message):
             Log.write("copy failed: \(message)")
             finishCopy(nextIn: Self.retry, problem: message)
