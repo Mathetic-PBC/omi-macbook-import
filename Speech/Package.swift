@@ -22,6 +22,8 @@ let package = Package(
     targets: [
         .target(name: "OpusAudio"),
         .target(name: "OmiSpeech", dependencies: ["OpusAudio", .product(name: "FluidAudio", package: "FluidAudio")]),
+        // Measures the pipeline on recordings; not part of the app.
+        .executableTarget(name: "speech-probe", dependencies: ["OmiSpeech"]),
         .testTarget(name: "OpusAudioTests", dependencies: ["OpusAudio"], resources: [.copy("Fixtures")]),
         .testTarget(name: "OmiSpeechTests", dependencies: ["OmiSpeech"]),
     ]

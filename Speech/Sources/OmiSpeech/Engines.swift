@@ -102,7 +102,32 @@ final class Recognizer {
             models: models)
         decoderLayers = await asr.decoderLayerCount
         manager = asr
+        // "en", "en-US" and "en_GB" all mean English.
+        language = configuration.language
+            .flatMap { $0.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first }
+            .flatMap { Language(rawValue: String($0)) }
+        vocabularyLeastScore = Float(configuration.vocabularyLeastScore)
+        let terms = configuration.vocabulary.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !terms.isEmpty {
+            // Custom words: a second, small model (Parakeet CTC 110M, about
+            // 100 MB) listens for them, and a word of the transcript is
+            // replaced only where the custom word fits the sound better,
+            // and well enough (`vocabularyLeastScore`).
+            // The thresholds favour leaving a correctly heard word alone
+            // over catching every custom word (FluidAudio #967).
+            let ctc = try await CtcModels.load(
+                from: FluidSetup.modelsRoot(configuration.modelsDirectory)
+                    .appendingPathComponent(CtcModelVariant.ctc110m.repo.folderName, isDirectory: true))
+            vocabulary = try await VocabularyBoostingSession(
+                vocabulary: CustomVocabularyContext(terms: terms.map { CustomVocabularyTerm(text: $0) }),
+                ctcModels: ctc,
+                thresholds: .init(cbw: Float(configuration.vocabularyBoost), minSimilarity: Float(configuration.vocabularySimilarity)))
+        }
     }
+
+    private var language: Language?
+    private var vocabulary: VocabularyBoostingSession?
+    private var vocabularyLeastScore: Float = 0
 
     /// Words of `samples` (16 kHz mono), with `offset` seconds added to their times.
     func transcribe(_ samples: [Float], offset: Double) async throws -> [Word] {
@@ -110,9 +135,25 @@ final class Recognizer {
         // Under 0.3 s there is nothing the model will take.
         guard samples.count >= ASRConstants.minimumRequiredSamples(forSampleRate: 16_000) else { return [] }
         var state = TdtDecoderState.make(decoderLayers: decoderLayers)
-        let result = try await manager.transcribe(samples, decoderState: &state)
-        return Self.words(from: result.tokenTimings ?? [], offset: offset)
+        let result = try await manager.transcribe(samples, decoderState: &state, language: language)
+        let tokens = result.tokenTimings ?? []
+        var words = Self.words(from: tokens, offset: offset)
+        if let vocabulary, !tokens.isEmpty,
+           let rescored = await vocabulary.rescore(text: result.text, tokenTimings: tokens, audioSamples: samples),
+           rescored.wasModified {
+            let changes = rescored.replacements.compactMap { change -> (Range<Int>, String)? in
+                guard change.shouldReplace, let range = change.tokenRange, let text = change.replacementWord,
+                      (change.replacementScore ?? -.infinity) >= vocabularyLeastScore else { return nil }
+                return (range, text)
+            }
+            words = Self.respell(words, tokens: tokens, changes: changes)
+            replacedWords += changes.count
+        }
+        return words
     }
+
+    /// Custom words put in so far, for measuring.
+    private(set) var replacedWords = 0
 
     /// Lets go of the models so their memory can be reused.
     func unload() async {
@@ -123,7 +164,14 @@ final class Recognizer {
     /// Joins sub-word pieces into words. A piece that starts with the
     /// word-boundary mark (or a space) opens a new word.
     static func words(from tokens: [TokenTiming], offset: Double) -> [Word] {
-        var words: [Word] = []
+        wordsWithTokens(from: tokens, offset: offset).map(\.word)
+    }
+
+    /// The words, each with the range of `tokens` it was made from.
+    static func wordsWithTokens(from tokens: [TokenTiming], offset: Double) -> [(word: Word, tokens: Range<Int>)] {
+        var words: [(word: Word, tokens: Range<Int>)] = []
+        var first = 0
+        var last = 0
         var text = ""
         var start = 0.0
         var end = 0.0
@@ -132,9 +180,9 @@ final class Recognizer {
         func flush() {
             let trimmed = text.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { return }
-            words.append(Word(text: trimmed, start: start + offset, end: end + offset, confidence: confidence))
+            words.append((Word(text: trimmed, start: start + offset, end: end + offset, confidence: confidence), first..<(last + 1)))
         }
-        for token in tokens {
+        for (index, token) in tokens.enumerated() {
             let piece = token.token
             if piece.isEmpty || piece == "<blank>" || piece == "<pad>" || piece == "<unk>" { continue }
             if isWordBoundary(piece) || text.isEmpty {
@@ -142,14 +190,43 @@ final class Recognizer {
                 text = stripWordBoundaryPrefix(piece)
                 start = token.startTime
                 confidence = token.confidence
+                first = index
             } else {
                 text += piece
                 confidence = min(confidence, token.confidence)
             }
             end = token.endTime
+            last = index
         }
         flush()
         return words
+    }
+
+    /// The words with custom ones put in: each change replaces the words
+    /// made from its token range by one word, keeping the punctuation that
+    /// ended the last of them.
+    static func respell(_ words: [Word], tokens: [TokenTiming], changes: [(tokens: Range<Int>, text: String)]) -> [Word] {
+        guard !changes.isEmpty else { return words }
+        let spans = wordsWithTokens(from: tokens, offset: 0).map(\.tokens)
+        guard spans.count == words.count else { return words }
+        var result = words
+        // From the end, so earlier indices stay valid.
+        let ordered = changes.sorted { $0.tokens.lowerBound > $1.tokens.lowerBound }
+        var used = IndexSet()
+        for change in ordered {
+            let hit = spans.indices.filter { spans[$0].overlaps(change.tokens) }
+            guard let firstWord = hit.first, let lastWord = hit.last, !used.contains(integersIn: firstWord...lastWord) else { continue }
+            used.insert(integersIn: firstWord...lastWord)
+            var text = change.text
+            if let mark = result[lastWord].text.last, ".,?!;:".contains(mark), text.last.map({ !".,?!;:".contains($0) }) ?? true {
+                text.append(mark)
+            }
+            let merged = Word(
+                text: text, start: result[firstWord].start, end: result[lastWord].end,
+                confidence: result[firstWord...lastWord].map(\.confidence).min() ?? 1)
+            result.replaceSubrange(firstWord...lastWord, with: [merged])
+        }
+        return result
     }
 }
 

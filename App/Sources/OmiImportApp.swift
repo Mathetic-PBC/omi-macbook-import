@@ -96,9 +96,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("recordings: \(controller.recordings.count)")
             print("conversations: \(pendant.count) from \(pendant.reduce(0) { $0 + $1.parts.count }) recordings; \(pendant.filter { $0.parts.count > 1 }.count) of more than one")
             print("in engelbart: pendant \(pendant.filter(\.inEngelbart).count) of \(pendant.count), cloud \(cloud.filter(\.inEngelbart).count) of \(cloud.count)")
+            print("people: \(controller.people.persons.count) (\(controller.people.persons.filter { $0.name != nil }.count) named), learning from \(controller.people.learnFrom.map { $0.formatted() } ?? "always")")
+            print("media: \(pendant.filter(\.media).map(\.id))")
             print("unnamed: \(controller.unnamed.count)")
+            for item in controller.unnamed {
+                print("  \(controller.label(item)) \(Int(item.seconds)) s in \(item.recordings) recordings, sample \(controller.sample(item).map { "\($0.file) at \(Int($0.start)) s" } ?? "-")")
+            }
             for row in pendant.sorted(by: { $0.start < $1.start }) {
-                print("  \(row.id) parts \(row.parts.count) \(Int(row.seconds)) s speech \(Int(row.speech ?? -1)) \(row.verdict) \(row.note ?? "-")")
+                print("  \(row.id) parts \(row.parts.count) \(Int(row.seconds)) s speech \(Int(row.speech ?? -1))\(row.media ? " media" : "") \(row.verdict) \(row.note ?? "-")")
             }
             exit(0)
         }
