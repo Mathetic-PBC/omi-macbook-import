@@ -204,7 +204,7 @@ extension RecordingLayout {
         if let category = Self.clean(structured?.category) { lines.append("- Category: \(category)") }
         if let folder = Self.clean(conversation.folderName) { lines.append("- Folder: \(folder)") }
         if let place = Self.clean(conversation.geolocation?.address) { lines.append("- Place: \(place)") }
-        lines.append("- Omi conversation: \(conversation.id)")
+        lines.append("- Cloud id: \(conversation.id)")
         if let overview = Self.clean(structured?.overview) { lines += ["", overview] }
         if let items = structured?.actionItems, !items.isEmpty {
             lines += ["", "## Action items", ""]
@@ -296,6 +296,7 @@ public struct CloudSync {
     public func run(fetch: Fetch) async throws -> Summary {
         var state = CloudState.load(from: layout.cloudStateURL)
         var summary = Summary()
+        if relabel(&state) > 0 { try state.save(to: layout.cloudStateURL) }
 
         // What is new, back to a day before the newest one seen.
         if let newest = state.newest {
@@ -366,6 +367,26 @@ public struct CloudSync {
             try state.save(to: layout.cloudStateURL)
             if let downTo, oldest < downTo { return true }
         }
+    }
+
+    /// The line that held the cloud's id was once "- Omi conversation:".
+    /// Every note still as it was written, shown or held, says it the new
+    /// way; a note written in is left as it is. Returns how many changed.
+    @discardableResult
+    public func relabel(_ state: inout CloudState) -> Int {
+        var changed = 0
+        for (id, item) in state.items {
+            for path in [item.file, RecordingLayout.heldPath(item.file)] {
+                let url = layout.folder.appendingPathComponent(path)
+                guard let text = try? String(contentsOf: url, encoding: .utf8), Self.digest(text) == item.digest,
+                      text.contains("\n- Omi conversation: ") else { continue }
+                let new = text.replacingOccurrences(of: "\n- Omi conversation: ", with: "\n- Cloud id: ")
+                guard (try? Data(new.utf8).write(to: url, options: .atomic)) != nil else { continue }
+                state.items[id]?.digest = Self.digest(new)
+                changed += 1
+            }
+        }
+        return changed
     }
 
     enum Change { case added, updated, unchanged }

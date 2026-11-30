@@ -2,72 +2,182 @@ import AppKit
 import OmiImportCore
 import SwiftUI
 
-/// Everyone whose voice has been heard: named people first, then the voices
-/// still waiting for a name, the most heard at the top.
+/// "Who's this?" first: the voices waiting for a name. Then everyone named.
 struct PeoplePane: View {
+    static let who = "?who"
+
     @EnvironmentObject private var controller: ImportController
     @Binding var selection: String?
-    /// Opens a recording in Recordings.
+    /// Opens a conversation in Recordings.
     var open: (String) -> Void
 
     private var named: [Person] {
-        controller.people.persons.filter { $0.name != nil }.sorted { ($0.name ?? "") .localizedCaseInsensitiveCompare($1.name ?? "") == .orderedAscending }
-    }
-
-    private var unnamed: [Person] {
-        controller.people.persons.filter { $0.name == nil }.sorted { $0.seconds > $1.seconds }
+        controller.people.persons.filter { $0.name != nil }
+            .sorted { ($0.name ?? "").localizedCaseInsensitiveCompare($1.name ?? "") == .orderedAscending }
     }
 
     var body: some View {
         HStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    section("Named", named)
-                    section("Not named yet", unnamed)
+                    Button { selection = Self.who } label: {
+                        HStack {
+                            Text("Who's this?")
+                            Spacer()
+                            if !controller.unnamed.isEmpty {
+                                Text("\(controller.unnamed.count)").font(.small).foregroundStyle(Palette.blue)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .row(selected: selection == Self.who)
+                    }
+                    .buttonStyle(.plain)
+                    if !named.isEmpty {
+                        Text("People")
+                            .font(.small)
+                            .foregroundStyle(Palette.grey)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 14)
+                            .padding(.bottom, 4)
+                    }
+                    ForEach(named) { person in
+                        Button { selection = person.id } label: {
+                            HStack {
+                                Text(person.label)
+                                Spacer()
+                                Text(RecordingLayout.length(controller.heard(person.id).seconds)).font(.small).foregroundStyle(Palette.grey)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .row(selected: selection == person.id)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .padding(.horizontal, 8)
-                .padding(.top, 22)
+                .padding(.horizontal, 10)
+                .padding(.top, 30)
                 .padding(.bottom, 12)
             }
-            .frame(width: 300)
-            Rectangle().fill(Palette.active).frame(width: 1)
+            .frame(width: 260)
+            Rectangle().fill(Palette.edge).frame(width: 1)
             SwiftUI.Group {
-                if let person = controller.people[selection ?? ""] {
+                if selection == Self.who || selection == nil {
+                    WhoIsThis(open: open)
+                } else if let person = controller.people[selection ?? ""] {
                     PersonDetail(person: person, open: open) { selection = $0 }.id(person.id)
                 } else {
-                    Text(controller.people.persons.isEmpty ? "Nobody yet. Voices appear here once a recording is transcribed." : "Choose someone.")
-                        .foregroundStyle(Palette.grey)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    WhoIsThis(open: open)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear { if selection == nil { selection = (unnamed.first ?? named.first)?.id } }
+        .onAppear { if selection == nil { selection = Self.who } }
+        .onChange(of: selection) { _, _ in Player.shared.stop() }
     }
+}
 
-    @ViewBuilder
-    private func section(_ title: String, _ persons: [Person]) -> some View {
-        if !persons.isEmpty {
-            Text(title)
-                .font(.small)
-                .foregroundStyle(Palette.grey)
-                .padding(.horizontal, 10)
-                .padding(.top, 14)
-                .padding(.bottom, 4)
-            ForEach(persons) { person in
-                Button { selection = person.id } label: {
-                    HStack {
-                        Text(person.label)
-                        Spacer()
-                        Text(RecordingLayout.length(controller.heard(person.id).seconds)).font(.small).foregroundStyle(Palette.grey)
+/// Every voice waiting for a name, each with its longest line to listen to
+/// and a field for the name. Naming one names it everywhere it was heard.
+private struct WhoIsThis: View {
+    @EnvironmentObject private var controller: ImportController
+    var open: (String) -> Void
+    @State private var confirmingRelearn = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Who's this?").font(.heading)
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    Text("Learn voices from")
+                    DatePicker("", selection: Binding(get: { controller.settings.learnFrom }, set: { controller.setLearnFrom($0) }),
+                               displayedComponents: [.date])
+                        .labelsHidden()
+                        .datePickerStyle(.field)
+                        .fixedSize()
+                    Button("Relearn…") { confirmingRelearn = true }.buttonStyle(QuietButton())
+                }
+                if controller.unnamed.isEmpty {
+                    Text("Nobody waiting").foregroundStyle(Palette.grey)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(controller.unnamed) { item in
+                            UnnamedRow(item: item, open: open)
+                        }
                     }
-                    .padding(.horizontal, 10)
-                    .frame(height: 34)
-                    .row(selected: selection == person.id)
+                }
+            }
+            .frame(maxWidth: 640, alignment: .leading)
+            .padding(.horizontal, 32)
+            .padding(.top, 34)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .confirmationDialog("Relearn voices from \(controller.settings.learnFrom.formatted(date: .abbreviated, time: .omitted))?",
+                            isPresented: $confirmingRelearn) {
+            Button("Relearn") { controller.relearn() }
+        } message: {
+            Text("Names stay. Unnamed voices are forgotten and found again.")
+        }
+    }
+}
+
+private struct UnnamedRow: View {
+    @EnvironmentObject private var controller: ImportController
+    @ObservedObject private var player = Player.shared
+    var item: Unnamed
+    var open: (String) -> Void
+    @State private var name = ""
+
+    private var owner: String { "sample:\(item.id)" }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button {
+                if player.owner == owner { player.stop() } else if let line = item.line, let audio = controller.audioURL(item.file) {
+                    player.play([.init(url: audio, file: item.file, from: line.start, to: line.end + 0.3)], owner: owner)
+                }
+            } label: {
+                Image(systemName: player.owner == owner ? "stop.fill" : "play.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Palette.ink)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Palette.tint))
+            }
+            .buttonStyle(.plain)
+            .disabled(item.line == nil || controller.audioURL(item.file) == nil)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.line?.text ?? "").lineLimit(2).textSelection(.enabled)
+                Button {
+                    open(item.file)
+                } label: {
+                    Text("\(controller.label(item)) · \(RecordingLayout.length(item.seconds)) · \(item.start.stamp)")
                 }
                 .buttonStyle(.plain)
+                .font(.small)
+                .foregroundStyle(Palette.grey)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            TextField("", text: $name)
+                .placeholder("Name", when: name.isEmpty)
+                .filled()
+                .frame(width: 150)
+                .onSubmit {
+                    let typed = name.trimmingCharacters(in: .whitespaces)
+                    guard !typed.isEmpty else { return }
+                    player.stop(owner: owner)
+                    controller.name(item, typed)
+                    name = ""
+                }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .row()
     }
 }
 
@@ -88,16 +198,15 @@ private struct PersonDetail: View {
         var line: Transcript.Line
     }
 
-    /// The longest things they said, a few from each of the latest recordings.
+    /// The longest things they said, two from each of the latest four recordings.
     private var samples: [Sample] {
-        let heard = controller.heard(person.id).recordings.prefix(4)
-        return heard.flatMap { file -> [Sample] in
-            guard let transcript = controller.transcripts[file], let row = controller.rows.first(where: { $0.file == file }) else { return [] }
+        controller.heard(person.id).recordings.prefix(4).flatMap { file -> [Sample] in
+            guard let transcript = controller.transcripts[file], let recording = controller.recordings[file] else { return [] }
             let voices = Set(transcript.voices.indices.filter { transcript.voices[$0].person == person.id })
             return transcript.lines.filter { voices.contains($0.voice) }
                 .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
                 .prefix(2)
-                .map { Sample(file: file, start: row.start, line: $0) }
+                .map { Sample(file: file, start: recording.start, line: $0) }
         }
     }
 
@@ -107,7 +216,8 @@ private struct PersonDetail: View {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        TextField(person.label, text: $name)
+                        TextField("", text: $name)
+                            .placeholder(person.label, when: name.isEmpty)
                             .filled()
                             .font(.heading)
                             .frame(maxWidth: 300)
@@ -116,19 +226,21 @@ private struct PersonDetail: View {
                             .buttonStyle(InkButton())
                             .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name == person.name)
                     }
-                    Text("\(RecordingLayout.length(heard.seconds)) of speech in \(heard.recordings.count) recording\(heard.recordings.count == 1 ? "" : "s")")
+                    Text("\(RecordingLayout.length(heard.seconds)) in \(heard.recordings.count) recording\(heard.recordings.count == 1 ? "" : "s")")
                         .foregroundStyle(Palette.grey)
                 }
 
                 if !samples.isEmpty {
-                    Block(title: "What they sound like") {
+                    VStack(alignment: .leading, spacing: 8) {
                         ForEach(samples) { sample in
+                            let owner = "sample:\(sample.id)"
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Button {
-                                    guard let audio = controller.audioURL(sample.file) else { return }
-                                    player.toggle(audio, file: sample.file, from: sample.line.start, to: sample.line.end + 0.3)
+                                    if player.owner == owner { player.stop() } else if let audio = controller.audioURL(sample.file) {
+                                        player.play([.init(url: audio, file: sample.file, from: sample.line.start, to: sample.line.end + 0.3)], owner: owner)
+                                    }
                                 } label: {
-                                    Image(systemName: player.isPlaying(sample.file, at: sample.line.start) ? "stop.fill" : "play.fill")
+                                    Image(systemName: player.owner == owner ? "stop.fill" : "play.fill")
                                         .font(.system(size: 10))
                                         .frame(width: 26, height: 26)
                                         .background(Circle().fill(Palette.tint))
@@ -137,7 +249,7 @@ private struct PersonDetail: View {
                                 .disabled(controller.audioURL(sample.file) == nil)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(sample.line.text).lineLimit(3).textSelection(.enabled)
-                                    Button(sample.start.addingTimeInterval(sample.line.start).formatted(date: .abbreviated, time: .shortened)) {
+                                    Button(sample.start.addingTimeInterval(sample.line.start).stamp) {
                                         open(sample.file)
                                     }
                                     .buttonStyle(.plain)
@@ -166,7 +278,7 @@ private struct PersonDetail: View {
                         .frame(height: 32)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Palette.tint))
                     }
-                    Button("Forget") { confirmingForget = true }
+                    Button("Forget…") { confirmingForget = true }
                         .buttonStyle(QuietButton(tone: Palette.red))
                 }
             }
@@ -183,7 +295,7 @@ private struct PersonDetail: View {
                 select(nil)
             }
         } message: {
-            Text("Their voice is no longer recognised, and what they said is marked Unknown.")
+            Text("What they said becomes Unknown.")
         }
     }
 

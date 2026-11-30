@@ -118,7 +118,7 @@ final class CloudTests: XCTestCase {
         - Category: personal
         - Folder: Family
         - Place: UCSD
-        - Omi conversation: conv_1
+        - Cloud id: conv_1
 
         About thing 1.
 
@@ -207,6 +207,30 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(summary.updated, 0)
         XCTAssertEqual(try String(contentsOf: edited, encoding: .utf8), "my own notes\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: deleted.path))
+    }
+
+    /// Notes from before "Cloud id": rewritten where they are, shown or held,
+    /// unless written in.
+    func testOldNotesSayCloudId() throws {
+        let old = layout.note(for: conversation(0)).replacingOccurrences(of: "- Cloud id: ", with: "- Omi conversation: ")
+        let edited = old + "\nmine\n"
+        var state = CloudState()
+        let files = ["2026-11-18/a.md", "2026-11-18/b.md", "2026-11-18/c.md"]
+        for (n, file) in files.enumerated() {
+            let path = n == 1 ? RecordingLayout.heldPath(file) : file
+            let url = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data((n == 2 ? edited : old).utf8).write(to: url)
+            state.items["conv_\(n)"] = .init(file: file, start: t0, seconds: 300, title: "Talk", digest: CloudSync.digest(old))
+        }
+        XCTAssertEqual(sync().relabel(&state), 2)
+        for (n, file) in files.enumerated() {
+            let text = try String(contentsOf: folder.appendingPathComponent(n == 1 ? RecordingLayout.heldPath(file) : file), encoding: .utf8)
+            XCTAssertEqual(text.contains("- Cloud id: conv_0"), n != 2)
+            XCTAssertEqual(text.contains("Omi conversation"), n == 2)
+            if n != 2 { XCTAssertEqual(state.items["conv_\(n)"]?.digest, CloudSync.digest(text), "still counts as as-written") }
+        }
+        XCTAssertEqual(sync().relabel(&state), 0)
     }
 
     /// The hourly allowance runs out partway through the history: the next

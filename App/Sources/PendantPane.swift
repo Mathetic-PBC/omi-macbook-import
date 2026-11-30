@@ -1,47 +1,54 @@
 import AppKit
 import OmiImportCore
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The pendant, as the phone last described it, and its settings. This Mac
-/// never talks to the pendant: a change made here is left in the mailbox and
-/// the phone carries it out the next time it looks, within about a minute
-/// while it is with the pendant.
+/// The pendant as the phone last described it, and its settings: the
+/// phone's device page, from here. This Mac never talks to the pendant: a
+/// change is left in the mailbox and the phone carries it out the next time
+/// it looks, within about a minute.
 struct PendantPane: View {
     @EnvironmentObject private var controller: ImportController
     @State private var brightness = 50.0
     @State private var gain = 5.0
+    @State private var confirmingClear = false
+
+    /// Records the pendant writes a second: 50 Opus frames of 32 kbit/s,
+    /// each with its length byte, in 440-byte payloads.
+    static let recordsPerSecond = (32_000.0 / 8 + 50) / Double(PendantRecord.payloadSize)
 
     var body: some View {
-        Page(title: controller.pendant?.name ?? "Pendant") {
+        Page(title: controller.pendant?.model ?? "Pendant") {
             if let pendant = controller.pendant {
                 Block(title: "Now") {
                     Setting(label: state(pendant), problem: !pendant.connected) {
-                        if let muted = pendant.muted {
+                        if let muted = pendant.muted, pendant.connected {
                             Button(showsMuted(muted) ? "Unmute" : "Mute") { controller.wish { $0.muted = !showsMuted(muted) } }
                                 .buttonStyle(InkButton())
                         }
                     }
                     if let battery = pendant.battery {
-                        Setting(label: "Battery") { Text("\(battery)%\(pendant.charging == true ? ", charging" : "")").foregroundStyle(Palette.grey) }
+                        Setting(label: "Battery") { value("\(battery)%\(pendant.charging == true ? ", charging" : "")") }
                     }
-                    if let last = pendant.lastAudio {
-                        Setting(label: "Last audio off the pendant") { Text(last.ago).foregroundStyle(Palette.grey) }
+                    if let storage = storage(pendant) {
+                        Setting(label: "On the pendant") { value(storage) }
                     }
-                    Setting(label: "Waiting on your phone") {
-                        Text(pendant.onPhone == 0 ? "Nothing" : "\(pendant.onPhone), oldest \(pendant.oldestOnPhone?.ago ?? "")")
-                            .foregroundStyle(Palette.grey)
-                    }
-                    if let counts = controller.mailboxCounts {
-                        Setting(label: "Waiting in the mailbox") {
-                            Text(counts.waiting.items == 0 ? "Nothing" : "\(counts.waiting.items), \(formatBytes(counts.waiting.bytes))")
-                                .foregroundStyle(Palette.grey)
+                    if let copied = pendant.copiedToday {
+                        Setting(label: "Copied today") {
+                            value("\(formatBytes(copied.bytes)) · \(RecordingLayout.length(copied.seconds))")
                         }
+                    }
+                    if pendant.onPhone > 0 {
+                        Setting(label: "On your phone") { value("\(pendant.onPhone)") }
+                    }
+                    if let waiting = controller.mailboxCounts?.waiting, waiting.items > 0 {
+                        Setting(label: "In the mailbox") { value("\(waiting.items) · \(formatBytes(waiting.bytes))") }
                     }
                 }
 
                 Block(title: "Settings") {
                     if pendant.muted != nil {
-                        Setting(label: "One tap mutes, one more unmutes") {
+                        Setting(label: "Tap to mute") {
                             InkToggle(isOn: Binding(
                                 get: { controller.wishes?.tapMutes ?? pendant.tapMutes },
                                 set: { on in controller.wish { $0.tapMutes = on } }))
@@ -52,9 +59,9 @@ struct PendantPane: View {
                             Slider(value: $brightness, in: 0...100, step: 5) { editing in
                                 if !editing { controller.wish { $0.brightness = Int(brightness) } }
                             }
-                            .tint(Palette.ink)
-                            .frame(width: 220)
-                            Text("\(Int(brightness))%").foregroundStyle(Palette.grey).frame(width: 44, alignment: .trailing)
+                            .tint(Palette.blue)
+                            .frame(width: 200)
+                            value("\(Int(brightness))%").frame(width: 40, alignment: .trailing)
                         }
                     }
                     if pendant.gain != nil {
@@ -62,42 +69,102 @@ struct PendantPane: View {
                             Slider(value: $gain, in: 0...8, step: 1) { editing in
                                 if !editing { controller.wish { $0.gain = Int(gain) } }
                             }
-                            .tint(Palette.ink)
-                            .frame(width: 220)
-                            Text("\(Int(gain))").foregroundStyle(Palette.grey).frame(width: 44, alignment: .trailing)
+                            .tint(Palette.blue)
+                            .frame(width: 200)
+                            value("\(Int(gain))").frame(width: 40, alignment: .trailing)
                         }
                     }
-                    if pendant.muted == nil, pendant.brightness == nil, pendant.gain == nil {
-                        Text("This pendant's firmware has no settings to change.").foregroundStyle(Palette.grey)
+                    Setting(label: "Copy automatically") {
+                        InkToggle(isOn: Binding(
+                            get: { controller.wishes?.autoSync ?? true },
+                            set: { on in controller.wish { $0.autoSync = on } }))
                     }
                     if controller.wishes != nil {
-                        Text("Sent. Your phone changes it the next time it looks.").font(.small).foregroundStyle(Palette.grey)
+                        value("Sent to your phone").font(.small)
                     }
                 }
 
-                Block(title: "About") {
-                    if let firmware = pendant.firmware {
-                        Setting(label: "Firmware") { Text(firmware).foregroundStyle(Palette.grey) }
+                Block(title: "Firmware") {
+                    Setting(label: firmwareLine(pendant)) {
+                        if let latest = pendant.latestFirmware, let current = pendant.firmware, latest != current {
+                            Button(controller.wishes?.firmwareUpdate == latest ? "Asked" : "Update") {
+                                controller.wish { $0.firmwareUpdate = latest }
+                            }
+                            .buttonStyle(InkButton())
+                            .disabled(controller.wishes?.firmwareUpdate == latest || !pendant.connected)
+                        }
+                        Button("Custom…", action: chooseFirmware).buttonStyle(QuietButton())
                     }
-                    Setting(label: "Your phone last said") { Text(pendant.at.ago).foregroundStyle(Palette.grey) }
+                    if let status = controller.firmwareStatus {
+                        value(status).font(.small)
+                    }
+                }
+
+                Block(title: "Device") {
+                    if let model = pendant.model { Setting(label: "Model") { value(model) } }
+                    if let revision = pendant.hardwareRevision { Setting(label: "Hardware") { value(revision) } }
+                    if let serial = pendant.serial { Setting(label: "Serial") { value(serial) } }
+                    Setting(label: "Last report") { value(pendant.at.ago) }
+                    Setting(label: "Storage") {
+                        Button("Clear…") { confirmingClear = true }
+                            .buttonStyle(QuietButton(tone: Palette.red))
+                            .disabled(!pendant.connected)
+                    }
                 }
             } else {
-                Text(controller.settings.mailbox == nil
-                     ? "Add the mailbox in Setup and pair your phone. The pendant shows here once the phone has seen it."
-                     : "Nothing from your phone yet.")
+                Text(controller.settings.mailbox == nil ? "Pair your phone in Setup" : "Nothing from your phone yet")
                     .foregroundStyle(Palette.grey)
             }
         }
         .onAppear(perform: adopt)
         .onChange(of: controller.pendant) { _, _ in if controller.wishes == nil { adopt() } }
+        .confirmationDialog("Clear the pendant's storage?", isPresented: $confirmingClear) {
+            Button("Clear", role: .destructive) { controller.wish { $0.clearStorage = Date() } }
+        } message: {
+            Text(clearMessage)
+        }
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(text).foregroundStyle(Palette.grey).monospacedDigit()
+    }
+
+    private var clearMessage: String {
+        guard let unread = controller.pendant?.ringUnread, unread > 0 else { return "Everything on it is deleted." }
+        return "\(RecordingLayout.length(Double(unread) / Self.recordsPerSecond)) not yet copied is lost."
     }
 
     /// Mute as asked for, until the phone says what it is.
     private func showsMuted(_ reported: Bool) -> Bool { controller.wishes?.muted ?? reported }
 
     private func state(_ pendant: PendantReport) -> String {
-        guard pendant.connected else { return "Not with your phone since \(pendant.at.formatted(date: .abbreviated, time: .shortened))" }
+        guard pendant.connected else { return "Away since \(pendant.at.formatted(date: .omitted, time: .shortened))" }
         return showsMuted(pendant.muted ?? false) ? "Muted" : "Recording"
+    }
+
+    /// "≈ 2 h 10 min to copy · 25% full"
+    private func storage(_ pendant: PendantReport) -> String? {
+        guard let unread = pendant.ringUnread else { return nil }
+        var parts = [unread == 0 ? "All copied" : "≈ \(RecordingLayout.length(Double(unread) / Self.recordsPerSecond)) to copy"]
+        if let capacity = pendant.ringCapacity, capacity > 0 {
+            parts.append("\(Int((Double(unread) / Double(capacity) * 100).rounded()))% full")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func firmwareLine(_ pendant: PendantReport) -> String {
+        let current = pendant.firmware ?? "Unknown"
+        guard let latest = pendant.latestFirmware, latest != current else { return current }
+        return "\(current), \(latest) out"
+    }
+
+    private func chooseFirmware() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.zip]
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Send to Phone"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        controller.sendFirmware(url)
     }
 
     private func adopt() {

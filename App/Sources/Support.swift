@@ -110,6 +110,23 @@ struct Settings: Codable, Equatable {
     var keepInCloud = false
     /// Turn recordings into text on this Mac.
     var transcribe = true
+    var theme = Theme.dark
+    /// Which conversations reach Engelbart.
+    var rule = EngelbartRule.standard
+    /// Voices are learned only from recordings that began after this.
+    var learnFrom = Settings.defaultLearnFrom
+    /// Custom words, as typed, and the language; nil is automatic.
+    var vocabulary: [String] = []
+    var language: String?
+    /// When the words or the language last changed, here or in the mailbox.
+    var vocabularyAt: Date?
+
+    /// 2026-11-28 00:00 here: before that the pendant heard films and TV.
+    static var defaultLearnFrom: Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 28)) ?? Date()
+    }
+
+    var speechOptions: SpeechOptions { SpeechOptions(vocabulary: vocabulary, language: language) }
 
     var destinationURL: URL? { destination.map { URL(fileURLWithPath: $0, isDirectory: true) } }
     var inEngelbart: Bool { engelbartRowID != nil && engelbartFolder == destination }
@@ -128,6 +145,12 @@ struct Settings: Codable, Equatable {
         mailbox = try values.decodeIfPresent(String.self, forKey: .mailbox)
         keepInCloud = try values.decodeIfPresent(Bool.self, forKey: .keepInCloud) ?? false
         transcribe = try values.decodeIfPresent(Bool.self, forKey: .transcribe) ?? true
+        theme = (try? values.decodeIfPresent(Theme.self, forKey: .theme)) ?? .dark
+        rule = (try? values.decodeIfPresent(EngelbartRule.self, forKey: .rule)) ?? .standard
+        learnFrom = (try? values.decodeIfPresent(Date.self, forKey: .learnFrom)) ?? Settings.defaultLearnFrom
+        vocabulary = (try? values.decodeIfPresent([String].self, forKey: .vocabulary)) ?? []
+        language = try? values.decodeIfPresent(String.self, forKey: .language)
+        vocabularyAt = try? values.decodeIfPresent(Date.self, forKey: .vocabularyAt)
     }
 
     static func load() -> Settings {

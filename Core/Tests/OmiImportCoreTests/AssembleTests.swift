@@ -51,7 +51,7 @@ final class AssembleTests: XCTestCase {
         XCTAssertEqual(try audioFrames(written[1]), records(second).flatMap(\.frames))
 
         let note = try String(contentsOf: folder.appendingPathComponent("2026-11-18/2026-11-18 11-06-39.md"), encoding: .utf8)
-        XCTAssertTrue(note.hasPrefix("# Omi · Wednesday 18 November 2026, 11:06\n"), note)
+        XCTAssertTrue(note.hasPrefix("# Wednesday 18 November 2026, 11:06\n"), note)
         XCTAssertTrue(note.contains("- Started: 2026-11-18 11:06:39 +00:00"), note)
         XCTAssertTrue(note.contains("- Length: 20 s"), note)
         XCTAssertTrue(note.contains("- Audio: [2026-11-18 11-06-39.opus](2026-11-18%2011-06-39.opus)"), note)
