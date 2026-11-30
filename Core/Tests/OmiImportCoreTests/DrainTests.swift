@@ -307,7 +307,8 @@ final class DrainTests: XCTestCase {
     func testDamagedRecordsAreSetAside() throws {
         let pendant = FakePendant(modern: false)
         let good = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 4)
-        var noise = SystemRandomNumberGenerator()
+        // Noise, the same every run (a random draw can, rarely, look sound).
+        var noise = SplitMix(seed: 2026_11_30)
         let damaged = (0..<20).map { _ in Data((0..<444).map { _ in UInt8.random(in: 0...255, using: &noise) }) }
         (good + damaged + good).forEach(pendant.add)
         let events = drain(pendant)
@@ -332,6 +333,11 @@ final class DrainTests: XCTestCase {
         }
         let real = PendantRecord(seq: 0, bytes: RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 1)[0])
         XCTAssertTrue(real.isSound(now: now))
+        // A clock-less stamp (uptime) is believable only under a year.
+        let boot = PendantRecord(seq: 0, bytes: RecordMaker.record(time: PendantRecord.uptimeFlag | 3_600, frames: [frames[0]]))
+        XCTAssertTrue(boot.isSound(now: now))
+        let noiseTime = PendantRecord(seq: 0, bytes: RecordMaker.record(time: PendantRecord.uptimeFlag | 1_500_000_000, frames: [frames[0]]))
+        XCTAssertFalse(noiseTime.isSound(now: now))
         // A sound frame stamped years ago, or next year, is not.
         let old = PendantRecord(seq: 0, bytes: RecordMaker.record(time: 482_000_000, frames: [frames[0]]))
         XCTAssertFalse(old.isSound(now: now))
@@ -355,5 +361,18 @@ final class DrainTests: XCTestCase {
         XCTAssertEqual(journal.load().count, total - 2)
         XCTAssertEqual(journal.nextSeq, UInt64(total))
         XCTAssertTrue(pendant.records.isEmpty)
+    }
+}
+
+/// A seeded generator, so tests that use noise give the same noise each run.
+struct SplitMix: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

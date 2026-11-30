@@ -50,7 +50,10 @@ public struct PendantRecord: Equatable {
             return toc & 0x07 == 0 && OpusPacket.samples(frame) == 960
         }) else { return false }
         let raw = rawTimestamp
-        if raw == 0 || raw & Self.uptimeFlag != 0 { return true }
+        if raw == 0 { return true }
+        // Seconds since the pendant started: under a year. Half of all random
+        // times carry the flag; few of those are under a year of uptime.
+        if raw & Self.uptimeFlag != 0 { return raw & ~Self.uptimeFlag < 31_536_000 }
         return raw >= Self.earliest && TimeInterval(raw) <= now.timeIntervalSince1970 + 86_400
     }
 
