@@ -569,7 +569,7 @@ final class PendantLink: NSObject {
         do {
             // While the pendant still holds uncopied records, the newest
             // recording may carry on in them: hold it back.
-            let unread = session?.latest.map { $0.unread > 0 } ?? false
+            let unread = (session?.latest?.unread ?? 0) > 0
             let moreToCome = peripheral?.state == .connected && (unread || behind)
             let written = try Assembler(layout: layout).run(device: peripheral?.name ?? "Omi", firmware: firmware,
                                                             moreToCome: moreToCome)
