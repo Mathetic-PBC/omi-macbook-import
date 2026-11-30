@@ -102,6 +102,11 @@ final class PendantLink: NSObject {
     private var nextCheck: Date?
     private var connectedAt: Date?
     private var battery: Int?
+    /// Signal strength, read every 10 s while connected, for the log: a
+    /// weak link and a flat battery look alike from here otherwise.
+    private var rssi: Int?
+    private var lastRSSIRead = Date.distantPast
+    private var lastSignalLog = Date.distantPast
 
     // One copy.
     private var session: DrainSession?
@@ -493,7 +498,7 @@ final class PendantLink: NSObject {
             status("Copying \(formatBytes(done * PendantRecord.size)) of \(formatBytes(total * PendantRecord.size))")
         case .saved(let records, let seconds, let rejected):
             let rate = Double(records * PendantRecord.size) / max(0.1, seconds) / 1024
-            Log.write("window: \(records) records in \(String(format: "%.1f", seconds)) s, \(Int(rate)) KB/s\(rejected > 0 ? ", \(rejected) damaged set aside" : "")")
+            Log.write("window: \(records) records in \(String(format: "%.1f", seconds)) s, \(Int(rate)) KB/s\(rejected > 0 ? ", \(rejected) damaged set aside" : "")\(signalNote)")
             // A long backlog: send on what is finished as it goes, not hours
             // later when the copy is done.
             if Date().timeIntervalSince(lastAssemble) >= 60 { assemble() }
@@ -549,7 +554,15 @@ final class PendantLink: NSObject {
     }
 
     /// The pendant is gone: keep what was heard, and end what was under way.
+    /// ", signal -71 dBm, battery 64%", as far as known.
+    private var signalNote: String {
+        (rssi.map { ", signal \($0) dBm" } ?? "") + (battery.map { ", battery \($0)%" } ?? "")
+    }
+
     private func endConnection() {
+        if let connectedAt {
+            Log.write("connection lasted \(Int(Date().timeIntervalSince(connectedAt))) s\(signalNote)")
+        }
         session?.connectionLost()
         session = nil
         flushLive(all: true)
@@ -651,6 +664,10 @@ final class PendantLink: NSObject {
         if session == nil, peripheral?.state == .connected { startCopyIfReady() }
         // The pendant's own button may have changed its mute; it doesn't say.
         if peripheral?.state == .connected, now.timeIntervalSince(lastSettingsRead) >= 30 { readSettings() }
+        if let peripheral, peripheral.state == .connected, now.timeIntervalSince(lastRSSIRead) >= 10 {
+            lastRSSIRead = now
+            peripheral.readRSSI()
+        }
         if let session, !session.isFinished, now.timeIntervalSince(session.lastActivity) > session.patience {
             Log.write("the pendant went quiet")
             session.timedOut()
@@ -737,6 +754,15 @@ extension PendantLink: CBPeripheralDelegate {
         if !pending { begin(on: peripheral) }
     }
 
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        guard error == nil else { return }
+        rssi = RSSI.intValue
+        if Date().timeIntervalSince(lastSignalLog) >= 120 {
+            lastSignalLog = Date()
+            Log.write("signal \(RSSI.intValue) dBm\(battery.map { ", battery \($0)%" } ?? "")")
+        }
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         if let error { Log.write("notifications for \(characteristic.uuid): \(error.localizedDescription)") }
         if characteristic.uuid == OmiGATT.storageData, characteristic.isNotifying {
@@ -754,6 +780,7 @@ extension PendantLink: CBPeripheralDelegate {
             if liveOn { live(value) }
         case OmiGATT.batteryLevel:
             guard let level = value.first.map(Int.init), level != battery else { return }
+            if battery == nil || abs(level - (battery ?? level)) >= 5 || level <= 20 { Log.write("battery \(level)%") }
             battery = level
             DispatchQueue.main.async { self.relay?.setBattery(level) }
         case OmiGATT.timeRead:
