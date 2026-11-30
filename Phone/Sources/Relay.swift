@@ -103,7 +103,12 @@ final class Relay: ObservableObject {
             center.addObserver(forName: name, object: nil, queue: .main) { _ in Log.write(line) }
         }
         let app = UIApplication.shared
-        Log.write("app \(app.applicationState == .background ? "in the background" : "in front"), phone \(app.isProtectedDataAvailable ? "unlocked" : "locked")")
+        let state = switch app.applicationState {
+        case .active: "in front"
+        case .background: "in the background"
+        default: "starting"
+        }
+        Log.write("app \(state), phone \(app.isProtectedDataAvailable ? "unlocked" : "locked")")
     }
 
     func reload() {
