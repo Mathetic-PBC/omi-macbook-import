@@ -188,15 +188,28 @@ public struct Assembler {
     /// written.
     ///
     /// `moreToCome`: the pendant still holds records that haven't been
-    /// copied, so the last recording may carry on in them, however old its
-    /// audio is. It is held back until the copy catches up. Without this a
-    /// long backlog came out cut at every copy window, a recording every four
-    /// minutes.
+    /// copied, so the recording that reaches the end of what was copied from
+    /// its ring may carry on in them, however old its audio is. It is held
+    /// back until the copy catches up. Without this a long backlog came out
+    /// cut at every copy window, a recording every four minutes.
     @discardableResult
     public func run(device: String, firmware: String?, closeAll: Bool = false, moreToCome: Bool = false,
                     now: Date = Date()) throws -> [Recording] {
         let journals = RecordJournal.all(in: layout.stateFolder)
         var ledger = Ledger.load(from: layout.ledgerURL)
+
+        // A record caught as orphaned DATA and then read again by a READ is
+        // kept once: the ring's copy wins. Only orphan journals are checked
+        // against the rings; within one journal, identical records (two
+        // stretches of silence stamped in the same second) are both real.
+        var inRings = Set<Data>()
+        for journal in journals where journal.key.hasPrefix("ring-") {
+            for record in journal.load() { inRings.insert(record.bytes) }
+        }
+        for journal in journals where journal.key.hasPrefix("orphan-") && !inRings.isEmpty {
+            let twice = Set(journal.load().filter { inRings.contains($0.bytes) }.map(\.seq))
+            if !twice.isEmpty { try journal.keep { !twice.contains($0.seq) } }
+        }
 
         // Damaged records already in a journal (copied before they were
         // checked for) go aside, not into recordings.
@@ -235,8 +248,18 @@ public struct Assembler {
             try ledger.save(to: layout.ledgerURL)
             written.append(recording)
         }
-        var line = Segmenter.split(Segmenter.merge(trusted))
-        if moreToCome, !closeAll, !line.isEmpty { line.removeLast() }
+        // The recording holding the last record copied from a ring may go on
+        // in records still on the pendant. (Not simply the newest recording:
+        // on 3.0.21 the newest is live audio, hours after the backlog.)
+        var ringEnds: Set<String> = []
+        if moreToCome, !closeAll {
+            for timed in trusted where timed.last?.journal.hasPrefix("ring-") == true {
+                if let last = timed.last { ringEnds.insert("\(last.journal)#\(last.record.seq)") }
+            }
+        }
+        let line = Segmenter.split(Segmenter.merge(trusted)).filter { segment in
+            !segment.records.contains { ringEnds.contains("\($0.journal)#\($0.record.seq)") }
+        }
         for segment in line {
             guard let end = segment.end, closeAll || now.timeIntervalSince(end) > Segmenter.gap else { continue }
             try finish(segment)

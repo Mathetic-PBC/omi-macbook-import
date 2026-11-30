@@ -71,13 +71,30 @@ final class AssembleTests: XCTestCase {
         let half = all.count / 2
         let ring = journal("ring-a")
         try ring.append(records(Array(all[..<half])))
+        // Meanwhile, live audio from a day later (3.0.21 sends it while
+        // connected); it is newer than anything in the backlog.
+        let live = journal("live-a")
+        try live.append(records(RecordMaker.records(frames: frames, start: t0 + 86_000, seconds: 10)))
         let assembler = Assembler(layout: layout)
         let later = date(t0 + 86_400)
-        XCTAssertEqual(try assembler.run(device: "Omi", firmware: nil, moreToCome: true, now: later).count, 0)
+        let first = try assembler.run(device: "Omi", firmware: nil, moreToCome: true, now: later)
+        XCTAssertEqual(first.count, 1, "only the live recording is over")
+        XCTAssertEqual(first.first?.seconds ?? 0, 10, accuracy: 0.5)
         try ring.append(records(Array(all[half...]), from: UInt64(half)))
         let written = try assembler.run(device: "Omi", firmware: nil, moreToCome: false, now: later)
         XCTAssertEqual(written.count, 1)
         XCTAssertEqual(written[0].seconds, 40, accuracy: 0.5)
+    }
+
+    /// A record caught twice (as orphaned DATA and again by a READ) is in
+    /// the recording once.
+    func testARecordInTwoJournalsIsKeptOnce() throws {
+        let all = records(RecordMaker.records(frames: frames, start: t0, seconds: 10))
+        try journal("orphan-a").append(Array(all[..<20]))
+        try journal("ring-a").append(Array(all[15...]))
+        let written = try Assembler(layout: layout).run(device: "Omi", firmware: nil, now: date(t0 + 3600))
+        XCTAssertEqual(written.count, 1)
+        XCTAssertEqual(try audioFrames(written[0]), all.flatMap(\.frames))
     }
 
     /// Damaged records already in a journal are set aside, and only the

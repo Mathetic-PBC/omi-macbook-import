@@ -58,6 +58,9 @@ public final class DrainSession {
     /// 3.0.21 the pendant has already freed those records, so this is the
     /// only copy.
     private var orphan = Data()
+    /// Where a transfer we didn't start ended (its DONE's next): records
+    /// below this were in the orphaned DATA, so they aren't read again.
+    private var orphanNext: UInt64?
     private let events: (Event) -> Void
     private let window: UInt32
 
@@ -150,6 +153,9 @@ public final class DrainSession {
              (.reading, .data), (.reading, .done), (.awaitingAdvance, .ack):
             lastActivity = Date()
         default:
+            if case .done(_, let next) = reply, orphanJournal != nil {
+                orphanNext = max(orphanNext ?? 0, next)
+            }
             if case .data(let bytes) = reply, orphanJournal != nil {
                 if orphan.count < 4 * 1024 * 1024 { orphan.append(bytes) }
                 lastActivity = Date() // the pendant is busy sending; let it finish
@@ -260,9 +266,16 @@ public final class DrainSession {
             return
         }
         total = max(total, copied + Int(info.unread))
-        let count = UInt32(min(UInt64(window), info.unread))
-        phase = .awaitingBegin(start: info.readSeq)
-        send(StorageCommand.read(from: info.readSeq, count: count))
+        // The pendant's INFO can lag a transfer it was still finishing for an
+        // earlier run; what that transfer sent is already kept.
+        let start = min(max(info.readSeq, orphanNext ?? 0), info.writeSeq)
+        guard start < info.writeSeq else {
+            finish(.caughtUp(copied: copied))
+            return
+        }
+        let count = UInt32(min(UInt64(window), info.writeSeq - start))
+        phase = .awaitingBegin(start: start)
+        send(StorageCommand.read(from: start, count: count))
     }
 
     /// Puts the window's records on disk, then lets the pendant free them.
@@ -276,7 +289,9 @@ public final class DrainSession {
             // Records with no audio aren't kept, but count as handled. Damaged
             // ones (frames that aren't the pendant's Opus, or a time that can't
             // be) are set aside, not made into recordings.
-            let audible = records.filter { !$0.frames.isEmpty }
+            // Anything below orphanNext is already in the orphan journal.
+            let fresh = records.filter { $0.seq >= (orphanNext ?? 0) }
+            let audible = fresh.filter { !$0.frames.isEmpty }
             let sound = audible.filter { $0.isSound() }
             rejected = audible.count - sound.count
             if rejected > 0 { journal.reject(audible.filter { !$0.isSound() }) }
