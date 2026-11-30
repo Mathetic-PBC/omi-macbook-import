@@ -249,6 +249,31 @@ final class DrainTests: XCTestCase {
         XCTAssertEqual(RecordJournal(folder: folder, key: "ring-test").load().map(\.bytes), records)
     }
 
+    /// 3.0.21 frees records as it sends them, so an app killed mid-window
+    /// (a reinstall, a crash) must already have most of the window on disk.
+    func testAKilledAppLosesLessThanAFlush() throws {
+        let pendant = FakePendant(modern: false)
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 60)
+        records.forEach(pendant.add)
+        let journal = RecordJournal(folder: folder, key: "ring-test")
+        var queue: [Data] = []
+        let session = DrainSession(window: 100_000, send: { pendant.write($0) }, journalFor: { _ in journal }, events: { _ in })
+        pendant.deliver = { queue.append($0) }
+        session.start()
+        var data = 0
+        while !queue.isEmpty, data < 400 {
+            let next = queue.removeFirst()
+            if next.first == 0x03 { data += 1 }
+            session.received(next)
+        }
+        // Killed here: no DONE, no connectionLost, the session just gone.
+        let arrived = data * pendant.chunk / PendantRecord.size
+        XCTAssertGreaterThan(arrived, 2 * DrainSession.flushEvery)
+        let saved = journal.load().map(\.bytes)
+        XCTAssertEqual(saved, Array(records[..<saved.count]))
+        XCTAssertGreaterThan(saved.count, arrived - DrainSession.flushEvery)
+    }
+
     /// The rest of a transfer started before this run (the app was killed
     /// mid-copy) arrives as DATA nobody asked for, starting mid-record. It
     /// is kept, realigned, in its own journal.

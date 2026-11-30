@@ -75,6 +75,14 @@ public final class DrainSession {
     private var readAt = Date()
     private var refusals = 0
     private var notes = 0
+    /// Records of the current window that have arrived, saved or not.
+    private var received = 0
+    /// Of those, damaged ones set aside so far.
+    private var windowRejected = 0
+    /// On firmware that frees records as it sends them, a window is put on
+    /// disk this often (in records, ~6 s of audio) while it arrives, so an
+    /// app killed mid-window loses seconds rather than the whole window.
+    public static let flushEvery = 64
     public private(set) var lastActivity = Date()
     /// What the pendant last said it holds.
     public var latest: RingInfo? { info }
@@ -179,6 +187,8 @@ public final class DrainSession {
             keepOrphans()
             buffer = Data()
             pending = []
+            received = 0
+            windowRejected = 0
             readAt = Date()
             refusals = 0
             phase = .reading(start: start)
@@ -205,10 +215,22 @@ public final class DrainSession {
             if whole > 0 {
                 for index in 0..<whole {
                     let range = (index * PendantRecord.size)..<((index + 1) * PendantRecord.size)
-                    pending.append(PendantRecord(seq: start + UInt64(pending.count), bytes: buffer.subdata(in: range)))
+                    pending.append(PendantRecord(seq: start + UInt64(received), bytes: buffer.subdata(in: range)))
+                    received += 1
                 }
                 buffer.removeSubrange(0..<(whole * PendantRecord.size))
-                events(.progress(done: copied + pending.count, total: max(total, copied + pending.count)))
+                // Firmware that frees records as it sends them keeps no copy:
+                // what is only in memory here is the only copy anywhere.
+                if info?.freesOnConfirmation != true, pending.count >= Self.flushEvery {
+                    do {
+                        try store(pending)
+                        pending = []
+                    } catch {
+                        finish(.failed("Couldn't save what the pendant sent: \(error.localizedDescription)"))
+                        return
+                    }
+                }
+                events(.progress(done: copied + received, total: max(total, copied + received)))
             }
 
         case (.reading(let start), .done(_, let next)):
@@ -217,9 +239,10 @@ public final class DrainSession {
             // step. Firmware that waits for confirmation still has them, so
             // the window is read again; older firmware has freed them, and
             // what did arrive whole is kept.
-            let arrived = start + UInt64(pending.count)
+            let arrived = start + UInt64(received)
             if (next != arrived || !buffer.isEmpty), info?.freesOnConfirmation == true {
                 pending = []
+                received = 0
                 buffer = Data()
                 emptyWindows += 1
                 askForInfo()
@@ -278,34 +301,43 @@ public final class DrainSession {
         send(StorageCommand.read(from: start, count: count))
     }
 
-    /// Puts the window's records on disk, then lets the pendant free them.
+    /// Puts records on disk. Records with no audio aren't kept, but count as
+    /// handled. Damaged ones (frames that aren't the pendant's Opus, or a time
+    /// that can't be) are set aside, not made into recordings. Anything below
+    /// orphanNext is already in the orphan journal.
+    private func store(_ records: [PendantRecord]) throws {
+        guard let journal, let last = records.last else { return }
+        let fresh = records.filter { $0.seq >= (orphanNext ?? 0) }
+        let audible = fresh.filter { !$0.frames.isEmpty }
+        let sound = audible.filter { $0.isSound() }
+        if sound.count < audible.count {
+            windowRejected += audible.count - sound.count
+            journal.reject(audible.filter { !$0.isSound() })
+        }
+        try journal.append(sound)
+        try journal.markHandled(through: last.seq)
+    }
+
+    /// Puts the rest of the window on disk, then lets the pendant free it.
     private func saveWindow(start: UInt64) {
         let records = pending
+        let count = received
         pending = []
+        received = 0
         buffer = Data()
-        guard let journal, let info else { return }
-        var rejected = 0
+        guard journal != nil, let info else { return }
         do {
-            // Records with no audio aren't kept, but count as handled. Damaged
-            // ones (frames that aren't the pendant's Opus, or a time that can't
-            // be) are set aside, not made into recordings.
-            // Anything below orphanNext is already in the orphan journal.
-            let fresh = records.filter { $0.seq >= (orphanNext ?? 0) }
-            let audible = fresh.filter { !$0.frames.isEmpty }
-            let sound = audible.filter { $0.isSound() }
-            rejected = audible.count - sound.count
-            if rejected > 0 { journal.reject(audible.filter { !$0.isSound() }) }
-            try journal.append(sound)
-            if let last = records.last { try journal.markHandled(through: last.seq) }
+            try store(records)
         } catch {
             finish(.failed("Couldn't save what the pendant sent: \(error.localizedDescription)"))
             return
         }
-        events(.saved(records: records.count, seconds: Date().timeIntervalSince(readAt), rejected: rejected))
-        copied += records.count
-        emptyWindows = records.isEmpty ? emptyWindows + 1 : 0
-        let next = start + UInt64(records.count)
-        guard !records.isEmpty else {
+        events(.saved(records: count, seconds: Date().timeIntervalSince(readAt), rejected: windowRejected))
+        windowRejected = 0
+        copied += count
+        emptyWindows = count == 0 ? emptyWindows + 1 : 0
+        let next = start + UInt64(count)
+        guard count > 0 else {
             askForInfo()
             return
         }
@@ -340,13 +372,9 @@ public final class DrainSession {
     /// was still arriving is saved as far as it got.
     public func connectionLost() {
         keepOrphans()
-        if case .reading = phase, !pending.isEmpty, let journal {
-            let audible = pending.filter { !$0.frames.isEmpty }
-            journal.reject(audible.filter { !$0.isSound() })
-            try? journal.append(audible.filter { $0.isSound() })
-            if let last = pending.last { try? journal.markHandled(through: last.seq) }
-        }
+        if case .reading = phase, !pending.isEmpty { try? store(pending) }
         pending = []
+        received = 0
         phase = .finished
     }
 
