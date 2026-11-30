@@ -19,6 +19,12 @@ enum OmiGATT {
     static let timeRead = omi("19B10032")
     static let deviceInformation = CBUUID(string: "180A")
     static let firmwareRevision = CBUUID(string: "2A26")
+    /// Device information, when the firmware gives it: "Omi CV 1", a serial
+    /// (newer firmware only), "5.0", "Based Hardware".
+    static let modelNumber = CBUUID(string: "2A24")
+    static let serialNumber = CBUUID(string: "2A25")
+    static let hardwareRevision = CBUUID(string: "2A27")
+    static let manufacturer = CBUUID(string: "2A29")
     static let batteryService = CBUUID(string: "180F")
     /// One byte, a percentage. The pendant sends it every five seconds while
     /// connected, which is also what keeps this app awake in the background.
@@ -62,6 +68,37 @@ struct PendantSettings: Equatable {
     var lastAudio: Date?
 }
 
+/// What the pendant says it is (Device Information service).
+struct DeviceInfo: Equatable {
+    var model: String?
+    var serial: String?
+    var hardware: String?
+    var manufacturer: String?
+}
+
+/// Everything else the screens show about the link, sent about once a
+/// second while the app is awake and something changed.
+struct PendantStats: Equatable {
+    /// The pendant's storage when last asked, and when that was.
+    var ring: RingInfo?
+    var ringAt: Date?
+    var copying = false
+    var clearing = false
+    /// Paused for a firmware update.
+    var holding = false
+    var autoSync = true
+    /// Muted or not as last asked for, here or on the pendant. Kept across
+    /// connections and launches, and applied on each connection.
+    var wantMuted: Bool?
+    var device = DeviceInfo()
+    var rssi: Int?
+    var mtu: Int?
+    var connectedAt: Date?
+    var liveHeard = 0
+    var liveLost = 0
+    var copiedToday = CopiedToday(day: "")
+}
+
 /// The Bluetooth side: finding the pendant, staying connected to it, and
 /// taking its audio.
 ///
@@ -102,10 +139,8 @@ final class PendantLink: NSObject {
     private var nextCheck: Date?
     private var connectedAt: Date?
     private var battery: Int?
-    /// Signal strength, read every 10 s while connected, for the log: a
-    /// weak link and a flat battery look alike from here otherwise.
-    private var rssi: Int?
-    private var lastRSSIRead = Date.distantPast
+    /// Signal strength goes in the log every two minutes: a weak link and a
+    /// flat battery look alike from here otherwise.
     private var lastSignalLog = Date.distantPast
 
     // One copy.
@@ -145,6 +180,36 @@ final class PendantLink: NSObject {
     private var awaitingTap = false
     private var tapWaiting: Bool?
 
+    // The companion screens: what the pendant is and holds, and the controls
+    // that pause the copy (auto sync, clearing, a firmware update). Driven by
+    // `watch()`, its own timer beside `tick()`.
+    private var watchTimer: DispatchSourceTimer?
+    private var stats = PendantStats()
+    private var toldStats: PendantStats?
+    private let tally = CopiedTally(url: Paths.copiedToday)
+    /// Services whose characteristics haven't come yet; `begin` runs once they all have.
+    private var awaitingServices: Set<CBUUID> = []
+    private var begun = false
+    private var autoSync = UserDefaults.standard.object(forKey: "autoSync") as? Bool ?? true
+    /// "Copy now" with auto sync off: one copy, then none until asked again.
+    private var manualCopy = false
+    private var manualCopyRan = false
+    private var holding = false
+    private var holdReady: (() -> Void)?
+    private var clearJob: ClearJob?
+    private var ownInfoAt = Date.distantPast
+    private var lastRSSIRead = Date.distantPast
+    /// The mute as last asked for, and as the pendant last said it was.
+    private var wantMuted = UserDefaults.standard.object(forKey: "wantMuted") as? Bool {
+        didSet { UserDefaults.standard.set(wantMuted, forKey: "wantMuted") }
+    }
+    private var pendantMutedSeen = UserDefaults.standard.object(forKey: "pendantMutedSeen") as? Bool {
+        didSet { UserDefaults.standard.set(pendantMutedSeen, forKey: "pendantMutedSeen") }
+    }
+    private var muteWrittenAt: Date?
+    /// The first mute read on a connection is compared with what was asked for.
+    private var muteChecked = false
+
     init(relay: Relay, layout: RecordingLayout) {
         self.relay = relay
         self.layout = layout
@@ -166,12 +231,23 @@ final class PendantLink: NSObject {
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
+            let watch = DispatchSource.makeTimerSource(queue: self.queue)
+            watch.schedule(deadline: .now() + 1, repeating: 1)
+            watch.setEventHandler { [weak self] in self?.watch() }
+            watch.resume()
+            self.watchTimer = watch
+            self.stats.autoSync = self.autoSync
+            self.stats.wantMuted = self.wantMuted
         }
     }
 
     /// Ask the pendant what it has now.
     func copyNow() {
         queue.async {
+            if !self.autoSync {
+                self.manualCopy = true
+                self.manualCopyRan = false
+            }
             self.nextCheck = Date()
             if self.peripheral == nil { self.connectOrScan() } else { self.connectNow() }
         }
@@ -191,8 +267,12 @@ final class PendantLink: NSObject {
 
     // MARK: Settings, from the app (any queue)
 
+    /// Kept, and applied now if the pendant is here, else when it connects.
     func setMuted(_ muted: Bool) {
-        queue.async { self.mute(muted, buzz: false) }
+        queue.async {
+            self.wantMuted = muted
+            self.mute(muted, buzz: false)
+        }
     }
 
     func setBrightness(_ value: Int) {
@@ -228,7 +308,9 @@ final class PendantLink: NSObject {
     private func mute(_ muted: Bool, buzz: Bool) {
         guard peripheral?.state == .connected else { return }
         if characteristics[OmiGATT.mute] != nil {
+            muteWrittenAt = Date()
             write(muted ? 1 : 0, to: OmiGATT.mute) { self.settings.muted = $0 != 0 }
+            pendantMutedSeen = muted
         } else if liveOn {
             if muted, !phoneMuted { flushLive(all: true) }
             phoneMuted = muted
@@ -237,6 +319,7 @@ final class PendantLink: NSObject {
         } else {
             return
         }
+        wantMuted = muted
         Log.write(muted ? "muted" : "unmuted")
         // A long buzz for muted, a short one for recording again.
         if buzz { write(muted ? 2 : 1, to: OmiGATT.haptic) { _ in } }
@@ -334,7 +417,7 @@ final class PendantLink: NSObject {
             attach(connected)
             return
         }
-        status("Looking for your pendant")
+        status("Looking for the pendant")
         central.scanForPeripherals(withServices: [OmiGATT.audioService], options: nil)
     }
 
@@ -359,7 +442,7 @@ final class PendantLink: NSObject {
         guard let peripheral, central.state == .poweredOn else { return }
         guard peripheral.state == .disconnected, !connecting else { return }
         connecting = true
-        status("Waiting for \(name) to come into range")
+        status("Out of reach")
         central.connect(peripheral, options: nil)
     }
 
@@ -368,6 +451,8 @@ final class PendantLink: NSObject {
         copyDone = false
         storageNotifying = false
         characteristics = [:]
+        awaitingServices = []
+        begun = false
         status("Connected")
         peripheral.discoverServices(OmiGATT.services)
     }
@@ -386,11 +471,14 @@ final class PendantLink: NSObject {
         lastLiveIndex = nil
         liveLost = 0
         liveHeard = 0
-        Log.write("connected: MTU \(peripheral.maximumWriteValueLength(for: .withoutResponse) + 3)")
+        stats.mtu = peripheral.maximumWriteValueLength(for: .withoutResponse) + 3
+        stats.connectedAt = connectedAt
+        Log.write("connected: MTU \(stats.mtu ?? 0)")
 
         // Before anything else: older firmware throws audio away while it is
-        // connected to something that isn't listening.
-        if let audio = characteristics[OmiGATT.audioData] {
+        // connected to something that isn't listening. Not during a firmware
+        // update, which needs the link to itself.
+        if let audio = characteristics[OmiGATT.audioData], !holding {
             liveOn = true
             peripheral.setNotifyValue(true, for: audio)
         }
@@ -400,13 +488,23 @@ final class PendantLink: NSObject {
         }
         if let button = characteristics[OmiGATT.button] { peripheral.setNotifyValue(true, for: button) }
         if let charging = characteristics[OmiGATT.charging] { peripheral.setNotifyValue(true, for: charging) }
-        phoneMuted = false
         awaitingTap = false
-        settings.muted = nil
+        muteChecked = false
         settings.muteIsOnPendant = characteristics[OmiGATT.mute] != nil
-        // Firmware with no mute of its own can still be muted from here
-        // while it sends everything live.
-        if !settings.muteIsOnPendant, liveOn { settings.muted = false }
+        if settings.muteIsOnPendant {
+            // Read below, and set to what was asked for if it differs.
+            phoneMuted = false
+            settings.muted = nil
+        } else if liveOn {
+            // Firmware with no mute of its own is muted from here, by not
+            // keeping what it sends live; as it was last asked for.
+            phoneMuted = wantMuted ?? false
+            settings.muted = phoneMuted
+            if phoneMuted { Log.write("muted on this phone, as before") }
+        } else {
+            phoneMuted = false
+            settings.muted = nil
+        }
         readSettings()
         tellSettings()
         guard let storage = characteristics[OmiGATT.storageData] else {
@@ -414,8 +512,7 @@ final class PendantLink: NSObject {
             // live is all there is.
             Log.write("no storage service: firmware \(firmware ?? "?")")
             copyDone = true
-            status(liveOn ? "Connected. This firmware only sends live; 3.0.20 or later also keeps audio while the phone is away."
-                          : "This pendant's firmware can't be copied from. It needs 3.0.20 or later.")
+            status(liveOn ? "Live only: firmware before 3.0.20 keeps nothing while away" : "Firmware before 3.0.20 can't be copied from")
             return
         }
         peripheral.setNotifyValue(true, for: storage)
@@ -425,6 +522,12 @@ final class PendantLink: NSObject {
             clockRead = true
         }
         preflightDeadline = Date().addingTimeInterval(5)
+        if holding || clearJob != nil || (!autoSync && !manualCopy) {
+            // Not now: auto sync is off, or an update or a clear has the pendant.
+            copyDone = true
+            nextCheck = nil
+            return
+        }
         startCopyIfReady()
     }
 
@@ -556,7 +659,7 @@ final class PendantLink: NSObject {
     /// The pendant is gone: keep what was heard, and end what was under way.
     /// ", signal -71 dBm, battery 64%", as far as known.
     private var signalNote: String {
-        (rssi.map { ", signal \($0) dBm" } ?? "") + (battery.map { ", battery \($0)%" } ?? "")
+        (stats.rssi.map { ", signal \($0) dBm" } ?? "") + (battery.map { ", battery \($0)%" } ?? "")
     }
 
     private func endConnection() {
@@ -570,12 +673,13 @@ final class PendantLink: NSObject {
         if liveHeard > 0 { Log.write("live audio: \(liveHeard) notifications heard, \(liveLost) never arrived") }
         liveLost = 0
         liveHeard = 0
-        // A mute held on the phone ends with the connection: the pendant
-        // never knew, and stores again by itself.
-        if !settings.muteIsOnPendant {
-            phoneMuted = false
-            settings.muted = nil
-        }
+        // A mute held on the phone is kept and applied again on connecting.
+        // Meanwhile the pendant, which never knew, stores by itself, and that
+        // is copied like the rest: nothing is thrown away unheard.
+        clearJob?.finish("The pendant went away.")
+        clearJob = nil
+        stats.rssi = nil
+        stats.connectedAt = nil
         told = PendantSettings()
         tellSettings()
     }
@@ -641,7 +745,10 @@ final class PendantLink: NSObject {
         let first = journal.nextSeq ?? 0
         let records = liveBuffer.enumerated().map { PendantRecord(seq: first + UInt64($0.offset), bytes: $0.element) }
         liveBuffer = []
-        do { try journal.append(records) } catch { Log.write("could not save live audio: \(error)") }
+        do {
+            try journal.append(records)
+            tally.add(records: records.count)
+        } catch { Log.write("could not save live audio: \(error)") }
     }
 
     // MARK: Every second the app is awake
@@ -664,10 +771,6 @@ final class PendantLink: NSObject {
         if session == nil, peripheral?.state == .connected { startCopyIfReady() }
         // The pendant's own button may have changed its mute; it doesn't say.
         if peripheral?.state == .connected, now.timeIntervalSince(lastSettingsRead) >= 30 { readSettings() }
-        if let peripheral, peripheral.state == .connected, now.timeIntervalSince(lastRSSIRead) >= 10 {
-            lastRSSIRead = now
-            peripheral.readRSSI()
-        }
         if let session, !session.isFinished, now.timeIntervalSince(session.lastActivity) > session.patience {
             Log.write("the pendant went quiet")
             session.timedOut()
@@ -680,6 +783,226 @@ final class PendantLink: NSObject {
     }
 }
 
+// MARK: - The companion screens
+
+/// Clearing the pendant's storage: INFO for where it has written to, ADVANCE
+/// to there, and its ACK.
+private final class ClearJob {
+    enum Stage { case info, advance }
+    var stage = Stage.info
+    var startedAt = Date()
+    /// Where the ring was freed to.
+    var target: UInt64?
+    private var done: ((String?) -> Void)?
+
+    init(done: @escaping (String?) -> Void) {
+        self.done = done
+    }
+
+    /// Nil when it was done, else why not. Once.
+    func finish(_ problem: String?) {
+        done?(problem)
+        done = nil
+    }
+}
+
+// New functions for the screens and the firmware update. The copy loop
+// (`startCopyIfReady`, `handle`, `assemble`, `tick`, `finishCopy`) is as it
+// was: these pause it through the state it already reads, `copyDone` and
+// `nextCheck`, and only while no copy is running.
+extension PendantLink {
+    // MARK: From the app (any queue)
+
+    /// Off: the pendant is copied only when asked ("Copy now"). Kept.
+    func setAutoSync(_ on: Bool) {
+        queue.async {
+            guard on != self.autoSync else { return }
+            self.autoSync = on
+            UserDefaults.standard.set(on, forKey: "autoSync")
+            self.stats.autoSync = on
+            Log.write(on ? "auto sync on" : "auto sync off")
+            if on {
+                self.manualCopy = false
+                self.nextCheck = Date()
+            }
+            self.tellStats()
+        }
+    }
+
+    /// Frees everything the pendant holds, copied or not, by moving its read
+    /// position to where it has written (ADVANCE; ADVANCE_ID from 3.0.24).
+    /// Refused while a copy runs or an update has the pendant. `done` gets
+    /// nil, or why it didn't happen, on the main queue.
+    func clearStorage(done: @escaping (String?) -> Void) {
+        queue.async {
+            let answer: (String?) -> Void = { problem in DispatchQueue.main.async { done(problem) } }
+            guard let peripheral = self.peripheral, peripheral.state == .connected,
+                  let storage = self.characteristics[OmiGATT.storageData], self.storageNotifying else {
+                return answer("The pendant isn't connected.")
+            }
+            guard self.session == nil else { return answer("A copy is running. Try when it's done.") }
+            guard !self.holding, self.clearJob == nil else { return answer("The pendant is busy.") }
+            self.copyDone = true
+            self.nextCheck = nil
+            self.clearJob = ClearJob { [weak self] problem in
+                answer(problem)
+                // Copying carries on as before.
+                if let self, self.autoSync { self.nextCheck = Date().addingTimeInterval(PendantLink.interval) }
+            }
+            Log.write("clearing the pendant's storage")
+            peripheral.writeValue(StorageCommand.info(), for: storage, type: .withResponse)
+            self.tellStats()
+        }
+    }
+
+    /// For a firmware update: stops live audio and keeps copies from
+    /// starting, then calls `ready` on the main queue once none is running.
+    /// `false` lets them go again, as on connecting.
+    func holdForUpdate(_ on: Bool, ready: (() -> Void)? = nil) {
+        queue.async {
+            if on {
+                self.holding = true
+                self.holdReady = ready
+                if self.session == nil {
+                    self.copyDone = true
+                    self.nextCheck = nil
+                }
+                if self.liveOn, let audio = self.characteristics[OmiGATT.audioData] {
+                    self.peripheral?.setNotifyValue(false, for: audio)
+                    self.flushLive(all: true)
+                    self.liveOn = false
+                }
+                Log.write("paused for a firmware update")
+            } else {
+                guard self.holding else { return }
+                self.holding = false
+                self.holdReady = nil
+                Log.write("firmware update over: copying again")
+                if let peripheral = self.peripheral, peripheral.state == .connected, self.begun {
+                    self.begin(on: peripheral)
+                }
+            }
+            self.stats.holding = self.holding
+            self.tellStats()
+        }
+    }
+
+    // MARK: Every second the app is awake, beside `tick()`
+
+    private func watch() {
+        let now = Date()
+        // "Copy now" with auto sync off: once its copy has run, no more.
+        if manualCopy {
+            if session != nil {
+                manualCopyRan = true
+            } else if manualCopyRan {
+                manualCopy = false
+                manualCopyRan = false
+            }
+        }
+        if session == nil, holding || clearJob != nil || (!autoSync && !manualCopy) {
+            copyDone = true
+            nextCheck = nil
+        }
+        if holding, session == nil, let ready = holdReady {
+            holdReady = nil
+            DispatchQueue.main.async(execute: ready)
+        }
+        if let job = clearJob, now.timeIntervalSince(job.startedAt) > 8 {
+            clearJob = nil
+            Log.write("clearing: the pendant didn't answer")
+            job.finish("The pendant didn't answer.")
+        }
+        if let peripheral, peripheral.state == .connected {
+            // What the pendant holds, once a minute while nothing else asks.
+            if session == nil, copyDone, clearJob == nil, !holding, storageNotifying,
+               now.timeIntervalSince(ownInfoAt) >= 60, nextCheck.map({ $0.timeIntervalSince(now) > 5 }) ?? true,
+               let storage = characteristics[OmiGATT.storageData] {
+                ownInfoAt = now
+                peripheral.writeValue(StorageCommand.info(), for: storage, type: .withResponse)
+            }
+            if now.timeIntervalSince(lastRSSIRead) >= 10 {
+                lastRSSIRead = now
+                peripheral.readRSSI()
+            }
+        }
+        tellStats()
+    }
+
+    /// Every storage notification, after the copy has had it: INFO replies
+    /// say what the pendant holds, and a clear waits on its two answers.
+    private func storageReply(_ value: Data) {
+        let reply = StorageReply.parse(value)
+        if case .info(let info) = reply { observe(info) }
+        guard let job = clearJob, session == nil, let peripheral,
+              let storage = characteristics[OmiGATT.storageData] else { return }
+        switch (job.stage, reply) {
+        case (.info, .info(let info)):
+            guard info.unread > 0 else {
+                clearJob = nil
+                Log.write("clearing: nothing to clear")
+                job.finish(nil)
+                return
+            }
+            job.stage = .advance
+            job.startedAt = Date()
+            job.target = info.writeSeq
+            Log.write("clearing: freeing \(info.unread) records (\(formatLength(Double(info.unread) * CopiedTally.secondsPerRecord))), up to \(info.writeSeq)")
+            let command = info.ringID.map { StorageCommand.advance(ring: $0, to: info.writeSeq) }
+                ?? StorageCommand.advance(to: info.writeSeq)
+            peripheral.writeValue(command, for: storage, type: .withResponse)
+        case (.advance, .ack(let status)):
+            // 3.0.21 may answer twice; the first is the answer.
+            clearJob = nil
+            ownInfoAt = .distantPast
+            if status == StorageReply.ok || status == StorageReply.outOfRange {
+                // Freed, not copied: not counted in what was copied today.
+                if let target = job.target { UserDefaults.standard.set(String(target), forKey: "tallyRead") }
+                Log.write("cleared")
+                job.finish(nil)
+            } else {
+                Log.write("clearing: the pendant answered \(status)")
+                job.finish("The pendant refused (\(status)).")
+            }
+        default:
+            break
+        }
+    }
+
+    /// What the pendant holds, and what came off it since it was last asked:
+    /// how far its read position moved, less what it overwrote uncopied.
+    private func observe(_ info: RingInfo) {
+        stats.ring = info
+        stats.ringAt = Date()
+        let defaults = UserDefaults.standard
+        let id = info.ringID.map { String($0, radix: 16) } ?? tag
+        if defaults.string(forKey: "tallyRing") == id, clearJob == nil,
+           let lastRead = defaults.string(forKey: "tallyRead").flatMap(UInt64.init),
+           let lastDropped = defaults.string(forKey: "tallyDropped").flatMap(UInt64.init),
+           info.readSeq > lastRead {
+            let moved = info.readSeq - lastRead
+            let overwritten = info.dropped > lastDropped ? info.dropped - lastDropped : 0
+            if moved > overwritten { tally.add(records: Int(moved - overwritten)) }
+        }
+        defaults.set(id, forKey: "tallyRing")
+        defaults.set(String(info.readSeq), forKey: "tallyRead")
+        defaults.set(String(info.dropped), forKey: "tallyDropped")
+    }
+
+    private func tellStats() {
+        stats.copying = session != nil
+        stats.clearing = clearJob != nil
+        stats.liveHeard = liveHeard
+        stats.liveLost = liveLost
+        stats.wantMuted = wantMuted
+        stats.copiedToday = tally.today()
+        guard stats != toldStats else { return }
+        toldStats = stats
+        let stats = stats
+        DispatchQueue.main.async { self.relay?.setStats(stats) }
+    }
+}
+
 // MARK: - CBCentralManagerDelegate
 
 extension PendantLink: CBCentralManagerDelegate {
@@ -689,7 +1012,7 @@ extension PendantLink: CBCentralManagerDelegate {
             connecting = false
             connectOrScan()
         case .poweredOff: status("Bluetooth is off")
-        case .unauthorized: status("Allow Omi Relay to use Bluetooth in Settings › Privacy & Security › Bluetooth")
+        case .unauthorized: status("Bluetooth isn't allowed")
         case .unsupported: status("This device has no Bluetooth LE")
         default: status("Waiting for Bluetooth")
         }
@@ -740,23 +1063,34 @@ extension PendantLink: CBCentralManagerDelegate {
 
 extension PendantLink: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        for service in peripheral.services ?? [] {
+        let services = peripheral.services ?? []
+        awaitingServices = Set(services.map(\.uuid))
+        for service in services {
             peripheral.discoverCharacteristics(nil, for: service)
         }
     }
 
+    /// Begins once every service has answered, and once per connection. A
+    /// connection iOS kept while the app was closed comes back with every
+    /// service's characteristics already known, so "none is missing" was
+    /// true at the first answer and at each after it: the connection began
+    /// once per service (logged as ten "connected" lines in a millisecond).
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        let information = [OmiGATT.firmwareRevision, OmiGATT.modelNumber, OmiGATT.serialNumber,
+                           OmiGATT.hardwareRevision, OmiGATT.manufacturer]
         for characteristic in service.characteristics ?? [] {
             characteristics[characteristic.uuid] = characteristic
-            if characteristic.uuid == OmiGATT.firmwareRevision { peripheral.readValue(for: characteristic) }
+            if information.contains(characteristic.uuid) { peripheral.readValue(for: characteristic) }
         }
-        let pending = (peripheral.services ?? []).contains { $0.characteristics == nil }
-        if !pending { begin(on: peripheral) }
+        awaitingServices.remove(service.uuid)
+        guard awaitingServices.isEmpty, !begun else { return }
+        begun = true
+        begin(on: peripheral)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
         guard error == nil else { return }
-        rssi = RSSI.intValue
+        stats.rssi = RSSI.intValue
         if Date().timeIntervalSince(lastSignalLog) >= 120 {
             lastSignalLog = Date()
             Log.write("signal \(RSSI.intValue) dBm\(battery.map { ", battery \($0)%" } ?? "")")
@@ -776,6 +1110,7 @@ extension PendantLink: CBPeripheralDelegate {
         switch characteristic.uuid {
         case OmiGATT.storageData:
             session?.received(value)
+            storageReply(value)
         case OmiGATT.audioData:
             if liveOn { live(value) }
         case OmiGATT.batteryLevel:
@@ -797,13 +1132,49 @@ extension PendantLink: CBPeripheralDelegate {
             Log.write("firmware \(firmware ?? "?")")
             settings.firmware = firmware
             tellSettings()
+            if let firmware { DispatchQueue.main.async { self.relay?.firmwareRead(firmware) } }
+        case OmiGATT.modelNumber, OmiGATT.serialNumber, OmiGATT.hardwareRevision, OmiGATT.manufacturer:
+            let text = String(decoding: value, as: UTF8.self).trimmingCharacters(in: .controlCharacters.union(.whitespaces))
+            let found = text.isEmpty ? nil : text
+            switch characteristic.uuid {
+            case OmiGATT.modelNumber: stats.device.model = found
+            case OmiGATT.serialNumber: stats.device.serial = found
+            case OmiGATT.hardwareRevision: stats.device.hardware = found
+            default: stats.device.manufacturer = found
+            }
         case OmiGATT.button:
             pressed(value)
         case OmiGATT.mute:
-            let muted = value.first.map { $0 != 0 }
+            guard let muted = value.first.map({ $0 != 0 }) else { return }
+            if awaitingTap {
+                settings.muted = muted
+                pendantMutedSeen = muted
+                wantMuted = muted
+                tellSettings()
+                afterTap(muted)
+                return
+            }
+            // A read sent before a write can come back after it with the old
+            // value; shown, it flipped the switch back for up to half a minute.
+            if let written = muteWrittenAt, Date().timeIntervalSince(written) < 3, muted != wantMuted { return }
+            if !muteChecked {
+                muteChecked = true
+                if let want = wantMuted, want != muted, pendantMutedSeen == nil || pendantMutedSeen == muted {
+                    // Asked for here while the pendant was away: done now.
+                    Log.write("the pendant was \(muted ? "muted" : "recording"); \(want ? "muting" : "unmuting") it as asked")
+                    settings.muted = muted
+                    mute(want, buzz: false)
+                    return
+                }
+                if let seen = pendantMutedSeen, seen != muted {
+                    Log.write(muted ? "muted on the pendant while away" : "unmuted on the pendant while away")
+                }
+            }
+            // Otherwise what the pendant says holds, a tap on it included.
             settings.muted = muted
+            pendantMutedSeen = muted
+            wantMuted = muted
             tellSettings()
-            if awaitingTap, let muted { afterTap(muted) }
         case OmiGATT.brightness:
             settings.brightness = value.first.map(Int.init)
             tellSettings()
@@ -821,6 +1192,7 @@ extension PendantLink: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let error else { return }
         Log.write("write to \(characteristic.uuid) failed: \(error.localizedDescription)")
+        if characteristic.uuid == OmiGATT.mute { muteWrittenAt = nil }
         // What was shown as set may not be: ask the pendant.
         if characteristic.service?.uuid == OmiGATT.settingsService { readSettings() }
     }

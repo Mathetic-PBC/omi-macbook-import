@@ -33,7 +33,7 @@ struct PendantPane: View {
                     if let storage = storage(pendant) {
                         Setting(label: "On the pendant") { value(storage) }
                     }
-                    if let copied = pendant.copiedToday {
+                    if let copied = pendant.copiedToday, copied.day == CopiedToday.key(for: Date()) {
                         Setting(label: "Copied today") {
                             value("\(formatBytes(copied.bytes)) · \(RecordingLayout.length(copied.seconds))")
                         }

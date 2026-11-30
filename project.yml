@@ -11,6 +11,11 @@ packages:
   # Mac only: Opus decoding and the speech models.
   OmiSpeech:
     path: Speech
+  # Phone only: firmware updates over Bluetooth (MCUmgr), as Omi's own app does them.
+  # Pinned: 1.15.1 is from 2026-11-10; 1.15.2 was too new to take.
+  iOSMcuManagerLibrary:
+    url: https://github.com/NordicSemiconductor/IOS-nRF-Connect-Device-Manager
+    exactVersion: 1.15.1
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -70,10 +75,14 @@ targets:
       - path: Phone/Assets.xcassets
     dependencies:
       - package: OmiImportCore
+      - package: iOSMcuManagerLibrary
+        product: iOSMcuManagerLibrary
     info:
       path: Phone/Info.plist
       properties:
-        CFBundleDisplayName: Omi Relay
+        # The bundle identifier, keychain names and folder stay OmiRelay:
+        # changing them would strand the pairing and what is waiting to go.
+        CFBundleDisplayName: Engelbart
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
@@ -83,8 +92,8 @@ targets:
         # Lets iOS wake the app whenever the pendant has something to say.
         UIBackgroundModes:
           - bluetooth-central
-        NSBluetoothAlwaysUsageDescription: Omi Relay connects to your Omi pendant over Bluetooth to take the recordings it has stored.
-        NSCameraUsageDescription: Omi Relay uses the camera once, to scan the pairing code your Mac shows.
+        NSBluetoothAlwaysUsageDescription: Engelbart connects to your pendant over Bluetooth to copy what it records.
+        NSCameraUsageDescription: Engelbart uses the camera to scan the pairing code your Mac shows.
         # Only the encryption iOS itself provides: TLS and CryptoKit.
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: Copyright © 2026 Mathetic PBC

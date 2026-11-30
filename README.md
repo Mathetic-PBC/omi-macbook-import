@@ -4,9 +4,9 @@ Two apps that put what an [Omi](https://github.com/BasedHardware/omi) pendant
 records on a Mac you own, as audio, a transcript and who said what, without
 Omi's app or Omi's cloud.
 
-- **Omi Relay**, on the iPhone, takes the audio off the pendant over
-  Bluetooth, controls the pendant, and leaves each finished recording,
-  encrypted, in a mailbox.
+- **Engelbart**, on the iPhone (the `OmiRelay` target), takes the audio off
+  the pendant over Bluetooth, controls the pendant, updates its firmware, and
+  leaves each finished recording, encrypted, in a mailbox.
 - **Omi Import**, on the Mac, collects from the mailbox, keeps the recordings
   in a folder you choose, transcribes them on the Mac, tells voices apart,
   and lets you name them. The folder is in
@@ -18,7 +18,7 @@ Omi's app or Omi's cloud.
 
 ```
 pendant ──Bluetooth──▶ iPhone ──encrypted──▶ mailbox ──▶ Mac ──▶ folder ──▶ Engelbart
-                        Omi Relay            Supabase     Omi Import
+                        Engelbart            Supabase     Omi Import
 ```
 
 What ends up in the folder, for each recording:
@@ -75,7 +75,8 @@ On the phone:
 
 1. Remove the official Omi app, or sign out of it. Left running, it takes
    recordings off the pendant too, and those never reach the Mac.
-2. Open Omi Relay with the pendant on and nearby, and allow Bluetooth.
+2. Open Engelbart on the phone with the pendant on and nearby, and allow
+   Bluetooth.
 3. Scan the Mac's code. (Or **Copy Link** on the Mac and **Paste the Link**
    on the phone.)
 
@@ -90,8 +91,13 @@ that voice is that person in every recording, past and future. People lists
 everyone, with samples to listen to, and lets you fold two into one. A line
 given to the wrong voice: right-click it.
 
-**The pendant.** On the phone: recording or muted, battery, the light, the
-microphone, a buzz to find it. One tap on the pendant mutes, one more
+**The pendant.** On the phone: recording or muted (kept, and applied again
+on every connection), battery, how much audio the pendant holds uncopied,
+what is waiting for the Mac, and what was copied today. Its Device screen
+has the rest: the light, the microphone, auto sync, clearing the pendant,
+firmware (the newest official release Omi's own app would offer, or a file
+from Files or sent from the Mac), permissions, and a log. One tap on the
+pendant mutes, one more
 unmutes; it buzzes long for muted and short for recording. The Mac's Pendant
 page shows the same and can change the same; a change made there reaches the
 pendant the next time the phone looks in the mailbox, within about a minute.
@@ -196,8 +202,10 @@ its pairing code, `OMI_IMPORT_SPEECH=fake` swaps the models for canned text.
 test run against a real mailbox; with `OMI_MAILBOX_ONLY=send` it plays the
 phone and stops, for a running Mac app to collect.
 
-A debug build of the phone app started with `OMI_RELAY_SAMPLE=1` shows a
-filled-in screen and touches nothing. `OMI_RELAY_PAIR=<link>` pairs it and
+A debug build of the phone app started with `OMI_RELAY_SAMPLE=recording`
+(or `muted`, `copying`, `away`, …) shows filled-in screens and touches
+nothing; `scripts/phone-shots.sh` takes screenshots of every screen in both
+appearances from a simulator that is never shown. `OMI_RELAY_PAIR=<link>` pairs it and
 `OMI_RELAY_FIXTURE=1` plants a recording, to watch one go to the mailbox
 from the simulator. Build for the simulator signed (`CODE_SIGN_IDENTITY=-`):
 iOS refuses background uploads from an unsigned app.

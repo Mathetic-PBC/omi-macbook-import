@@ -872,13 +872,21 @@ final class ImportController: ObservableObject {
             assign(voice: voice, in: parts[0], to: parts[2])
         }
         if environment["OMI_IMPORT_SAMPLE"] == "1" {
-            PendingSample.fill()
             mailboxCounts = MailboxCounts(waiting: .init(items: 2, bytes: 4_200_000), kept: .init(items: 12, bytes: 148_000_000),
                                           sending: .init(items: 0, bytes: 0))
             pendant = PendantReport(at: Date().addingTimeInterval(-40), connected: true, name: "Omi", firmware: "3.0.21",
                                     battery: 82, charging: false, muted: false, brightness: 40, gain: 6, tapMutes: true,
                                     lastAudio: Date().addingTimeInterval(-95), onPhone: 1,
                                     oldestOnPhone: Date().addingTimeInterval(-600))
+            pendant?.ringUnread = 76_000
+            pendant?.ringCapacity = 1_115_064
+            pendant?.ringWritten = 1_204_000
+            pendant?.ringDropped = 0
+            pendant?.model = "Omi CV1"
+            pendant?.hardwareRevision = "CV1 rev 2"
+            pendant?.serial = "A1B2C3"
+            pendant?.copiedToday = CopiedToday(day: CopiedToday.key(for: Date()), bytes: 84_000_000, seconds: 3_900)
+            pendant?.latestFirmware = "3.0.21"
             settings.lastImport = Date().addingTimeInterval(-12 * 60)
             transcribing = conversations.first { !$0.fromCloud }?.parts.first?.file
             if transcribing != nil { speechStatus = "Transcribing 3 of 9" }
