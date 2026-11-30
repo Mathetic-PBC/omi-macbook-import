@@ -417,11 +417,19 @@ final class ImportController: ObservableObject {
         let ledger = Ledger.load(from: layout.ledgerURL).recordings
         recordings = Dictionary(ledger.map { ($0.file, $0) }, uniquingKeysWith: { $1 })
         people = People.load(from: layout.peopleURL)
-        people.learnFrom = settings.learnFrom
         folderState = FolderState.load(from: layout.folderStateURL)
         transcripts = Dictionary(ledger.compactMap { recording in
             Transcript.load(from: layout.transcriptURL(for: recording.file)).map { (recording.file, $0) }
         }, uniquingKeysWith: { $1 })
+        // Voices are learned from the date in settings. People made before
+        // there was one, or under another, are made again from it, once.
+        if people.learnFrom != settings.learnFrom {
+            people.learnFrom = settings.learnFrom
+            let touched = people.relearn(&transcripts)
+            Log.write("people: learning voices from \(settings.learnFrom.formatted()); \(touched.count) recordings relabelled, \(people.persons.count) people")
+            try? people.save(to: layout.peopleURL)
+            for file in touched { try? transcripts[file]?.save(to: layout.transcriptURL(for: file)) }
+        }
         arrangeNow()
     }
 
@@ -586,21 +594,13 @@ final class ImportController: ObservableObject {
     /// The speech helper is done with a recording: match its voices to
     /// people, keep the transcript, and write the conversation's note again.
     ///
-    /// A recording that began before `learnFrom` only matches voices to
-    /// people already known. One transcribed before keeps the names given
-    /// by hand: each goes to the new voice that sounds most like it.
+    /// Its voices teach only when it began on or after `learnFrom` and is
+    /// not TV (`People.learns`). One transcribed before keeps the names
+    /// given by hand: each goes to the new voice that sounds most like it.
     func didTranscribe(_ file: String, _ result: SpeechResult) {
         transcribing = nil
         guard let layout, let recording = recordings[file] else { return }
-        var transcript: Transcript
-        if recording.start < settings.learnFrom {
-            var copy = people
-            transcript = Transcript(result, audio: file, people: &copy)
-            let matched = people.match(result.voices, model: result.voiceModel)
-            for index in transcript.voices.indices { transcript.voices[index].person = matched[index] }
-        } else {
-            transcript = Transcript(result, audio: file, people: &people)
-        }
+        var transcript = Transcript(result, audio: file, recordedAt: recording.start, people: &people)
         if let before = transcripts[file] {
             for voice in before.voices where voice.confirmed && people[voice.person] != nil {
                 guard let print = voice.print else { continue }
@@ -668,7 +668,7 @@ final class ImportController: ObservableObject {
             transcripts[file] = transcript
         }
         Log.write("people: a voice in \(file) is \(name)")
-        save(touched)
+        save(touched.union(people.rematch(&transcripts)))
     }
 
     /// Moves one line to another of the recording's voices.
@@ -682,45 +682,42 @@ final class ImportController: ObservableObject {
 
     func rename(person id: String, to name: String) {
         let left = people.name(id, name)
-        save(left == id ? files(mentioning: id) : replaceEverywhere(id, with: left))
+        let touched = left == id ? files(mentioning: id) : replaceEverywhere(id, with: left)
+        save(touched.union(people.rematch(&transcripts)))
     }
 
     func merge(person id: String, into other: String) {
         people.merge(id, into: other)
-        save(replaceEverywhere(id, with: other))
+        let touched = replaceEverywhere(id, with: other)
+        save(touched.union(people.rematch(&transcripts)))
     }
 
     /// Forgets a person: their voice is no longer recognised, and what they
     /// said is marked unknown.
     func forget(person id: String) {
         people.remove(id)
-        save(replaceEverywhere(id, with: ""))
+        let touched = replaceEverywhere(id, with: "")
+        save(touched.union(people.rematch(&transcripts)))
     }
 
-    /// Names whatever waits in "Who's this?".
+    /// Names whatever waits in "Who's this?": everywhere it was heard, and
+    /// every recording that sounds like it.
     func name(_ item: Unnamed, _ name: String) {
-        switch item.kind {
-        case .person(let id): rename(person: id, to: name)
-        case .voice(let file, let index): assign(voice: index, in: file, to: name)
-        }
+        let touched = people.name(item, name, in: &transcripts)
+        Log.write("people: named a voice heard in \(item.recordings) recordings; \(touched.count) relabelled")
+        save(touched)
     }
 
-    func setLearnFrom(_ date: Date) {
+    /// Learns voices from this date on: every print is made again from
+    /// what may teach under it, and every guess matched again.
+    func relearn(from date: Date) {
+        guard let layout else { return }
         settings.learnFrom = date
         people.learnFrom = date
-        rebuildUnnamed()
-    }
-
-    /// Learns voices again from `learnFrom` on; see `People.relearn`.
-    func relearn() {
-        guard let layout else { return }
-        var all = transcripts
-        people.relearn(transcripts: &all, starts: recordings.mapValues(\.start), since: settings.learnFrom)
-        people.learnFrom = settings.learnFrom
-        transcripts = all
-        Log.write("people: relearned voices from \(settings.learnFrom.formatted()); \(people.persons.count) people")
+        let touched = people.relearn(&transcripts)
+        Log.write("people: relearned voices from \(date.formatted()); \(touched.count) recordings relabelled, \(people.persons.count) people")
         try? people.save(to: layout.peopleURL)
-        for (file, transcript) in all { try? transcript.save(to: layout.transcriptURL(for: file)) }
+        for file in touched { try? transcripts[file]?.save(to: layout.transcriptURL(for: file)) }
         arrangeNow()
     }
 
@@ -738,42 +735,36 @@ final class ImportController: ObservableObject {
         return (seconds, files.sorted(by: >))
     }
 
-    /// Voices worth a name: people heard but never named, and voices nobody
-    /// was matched to that spoke for ten seconds or more, both only from
-    /// recordings since `learnFrom` that don't sound like TV.
+    /// Voices worth a name (`People.unnamed`), from recordings whose audio
+    /// is still in the folder.
     private func rebuildUnnamed() {
-        let since = settings.learnFrom
-        var found: [Unnamed] = []
-        var persons: [String: (seconds: Double, file: String, line: Transcript.Line?)] = [:]
-        for (file, transcript) in transcripts {
-            guard let recording = recordings[file], recording.start >= since, !transcript.media, audioURL(file) != nil else { continue }
-            for (index, voice) in transcript.voices.enumerated() {
-                let longest = transcript.lines.filter { $0.voice == index }.max { ($0.end - $0.start) < ($1.end - $1.start) }
-                if voice.person.isEmpty {
-                    guard voice.seconds >= Unnamed.least, voice.print != nil else { continue }
-                    found.append(Unnamed(id: "\(file)#\(index)", kind: .voice(file: file, index: index), seconds: voice.seconds,
-                                         file: file, start: recording.start, line: longest))
-                } else if people[voice.person]?.name == nil, people[voice.person] != nil {
-                    var entry = persons[voice.person] ?? (0, file, longest)
-                    entry.seconds += voice.seconds
-                    if let longest, (longest.end - longest.start) > ((entry.line?.end ?? 0) - (entry.line?.start ?? 0)) {
-                        entry.file = file
-                        entry.line = longest
-                    }
-                    persons[voice.person] = entry
-                }
-            }
-        }
-        for (id, entry) in persons where entry.seconds >= Unnamed.least {
-            found.append(Unnamed(id: id, kind: .person(id), seconds: entry.seconds, file: entry.file,
-                                 start: recordings[entry.file]?.start ?? Date(), line: entry.line))
-        }
-        unnamed = found.sorted { $0.seconds > $1.seconds }
+        unnamed = people.unnamed(in: transcripts.filter { audioURL($0.key) != nil })
     }
 
     func label(_ item: Unnamed) -> String {
-        if case .person(let id) = item.kind { return people.label(id) }
-        return "Unknown"
+        if item.wearer { return "Probably you" }
+        return item.person.map { people.label($0) } ?? "Unknown"
+    }
+
+    /// Where to hear an unnamed voice: the stretch the speech helper chose,
+    /// or, in a transcript made before it chose any, the voice's longest
+    /// line, at most 10 s.
+    func sample(_ item: Unnamed) -> (file: String, start: Double, end: Double)? {
+        if let sample = item.sample { return (sample.file, sample.start, sample.end) }
+        var best: (file: String, line: Transcript.Line)?
+        for member in item.members {
+            for line in transcripts[member.file]?.lines ?? [] where line.voice == member.voice {
+                if line.end - line.start > (best.map { $0.line.end - $0.line.start } ?? 0) { best = (member.file, line) }
+            }
+        }
+        return best.map { ($0.file, $0.line.start, min($0.line.end, $0.line.start + 10)) }
+    }
+
+    /// What is said in an unnamed voice's sample, and when.
+    func sampleLine(_ item: Unnamed) -> (text: String, at: Date?) {
+        guard let sample = sample(item), let transcript = transcripts[sample.file] else { return ("", nil) }
+        let said = transcript.lines.filter { $0.end > sample.start && $0.start < sample.end }.map(\.text).joined(separator: " ")
+        return (said, recordings[sample.file].map { $0.start.addingTimeInterval(sample.start) })
     }
 
     // MARK: Words and language
@@ -789,6 +780,7 @@ final class ImportController: ObservableObject {
         speech?.options = settings.speechOptions
         mailbox?.leave(VocabularyNote(at: settings.vocabularyAt!, words: words, language: language), as: MailboxNote.vocabulary)
         Log.write("speech: \(words.count) custom words, language \(language ?? "automatic"); transcribing again since \(settings.learnFrom.formatted())")
+        respell(words)
         transcribeRecent()
     }
 
@@ -799,7 +791,25 @@ final class ImportController: ObservableObject {
         settings.language = note.language
         settings.vocabularyAt = note.at
         speech?.options = settings.speechOptions
+        respell(note.words)
         transcribeRecent()
+    }
+
+    /// Writes each custom word as typed wherever it was already heard with
+    /// other capitals ("engelbart" becomes "Engelbart"). What was misheard
+    /// as another word waits for transcribing again.
+    private func respell(_ words: [String]) {
+        guard let layout else { return }
+        var touched = Set<String>()
+        for (file, transcript) in transcripts {
+            var fixed = transcript
+            let count = words.reduce(0) { $0 + fixed.respell($1.lowercased(), as: $1) }
+            guard count > 0, fixed != transcript else { continue }
+            transcripts[file] = fixed
+            try? fixed.save(to: layout.transcriptURL(for: file))
+            touched.insert(file)
+        }
+        if !touched.isEmpty { arrange() }
     }
 
     private func transcribeRecent() {
@@ -858,8 +868,12 @@ final class ImportController: ObservableObject {
     /// starts nothing that reaches out.
     func loadForSnapshot() {
         let environment = ProcessInfo.processInfo.environment
-        if let media = environment["OMI_IMPORT_MEDIA"] { PendingSample.markMedia(Set(media.split(separator: ",").map(String.init))) }
         reloadLibrary(quarantine: environment["OMI_IMPORT_QUARANTINE"] == "1")
+        // OMI_IMPORT_MEDIA="<file>,<file>": these sound like TV, in memory only.
+        if let media = environment["OMI_IMPORT_MEDIA"] {
+            for file in media.split(separator: ",").map(String.init) { transcripts[file]?.media = true }
+            rebuildRows()
+        }
         refreshEngelbartStatus()
         phoneCode = phoneCode ?? "0123456789ABCDEFGHJK"
         if let status = environment["OMI_IMPORT_CLOUD_STATUS"] {
@@ -940,28 +954,6 @@ extension NoteArranger.Placement {
     }
 }
 
-/// A voice waiting for a name.
-struct Unnamed: Identifiable, Equatable {
-    /// Speech a voice needs before it is asked about: under ten seconds a
-    /// voiceprint says little (docs/speech.md).
-    static let least: Double = 10
-
-    enum Kind: Equatable {
-        /// Someone heard before and enrolled, never named.
-        case person(String)
-        /// A voice in one recording nobody was matched to.
-        case voice(file: String, index: Int)
-    }
-
-    var id: String
-    var kind: Kind
-    var seconds: Double
-    /// The recording the sample is from, and its start.
-    var file: String
-    var start: Date
-    /// Their longest line, to listen to.
-    var line: Transcript.Line?
-}
 
 /// The custom words and the language, as left in the mailbox.
 struct VocabularyNote: Codable, Equatable {

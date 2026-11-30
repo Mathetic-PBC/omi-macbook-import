@@ -77,24 +77,23 @@ struct PeoplePane: View {
     }
 }
 
-/// Every voice waiting for a name, each with its longest line to listen to
-/// and a field for the name. Naming one names it everywhere it was heard.
+/// Every voice waiting for a name, each with a stretch of it alone to
+/// listen to and a field for the name. Naming one names it everywhere it
+/// was heard, and in every recording that sounds like it.
 private struct WhoIsThis: View {
     @EnvironmentObject private var controller: ImportController
     var open: (String) -> Void
+    /// The date shown, applied by Relearn.
+    @State private var from = Settings.defaultLearnFrom
     @State private var confirmingRelearn = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Who's this?").font(.heading)
-                    Spacer()
-                }
+                Text("Who's this?").font(.heading)
                 HStack(spacing: 8) {
                     Text("Learn voices from")
-                    DatePicker("", selection: Binding(get: { controller.settings.learnFrom }, set: { controller.setLearnFrom($0) }),
-                               displayedComponents: [.date])
+                    DatePicker("", selection: $from, displayedComponents: [.date])
                         .labelsHidden()
                         .datePickerStyle(.field)
                         .fixedSize()
@@ -116,11 +115,12 @@ private struct WhoIsThis: View {
             .padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .confirmationDialog("Relearn voices from \(controller.settings.learnFrom.formatted(date: .abbreviated, time: .omitted))?",
+        .onAppear { from = controller.settings.learnFrom }
+        .confirmationDialog("Relearn voices from \(from.formatted(date: .abbreviated, time: .omitted))?",
                             isPresented: $confirmingRelearn) {
-            Button("Relearn") { controller.relearn() }
+            Button("Relearn") { controller.relearn(from: Calendar.current.startOfDay(for: from)) }
         } message: {
-            Text("Names stay. Unnamed voices are forgotten and found again.")
+            Text("Names stay. Nameless voices heard only before then, or on TV, are forgotten.")
         }
     }
 }
@@ -135,10 +135,11 @@ private struct UnnamedRow: View {
     private var owner: String { "sample:\(item.id)" }
 
     var body: some View {
+        let said = controller.sampleLine(item)
         HStack(alignment: .center, spacing: 12) {
             Button {
-                if player.owner == owner { player.stop() } else if let line = item.line, let audio = controller.audioURL(item.file) {
-                    player.play([.init(url: audio, file: item.file, from: line.start, to: line.end + 0.3)], owner: owner)
+                if player.owner == owner { player.stop() } else if let sample = controller.sample(item), let audio = controller.audioURL(sample.file) {
+                    player.play([.init(url: audio, file: sample.file, from: sample.start, to: sample.end)], owner: owner)
                 }
             } label: {
                 Image(systemName: player.owner == owner ? "stop.fill" : "play.fill")
@@ -148,14 +149,16 @@ private struct UnnamedRow: View {
                     .background(Circle().fill(Palette.tint))
             }
             .buttonStyle(.plain)
-            .disabled(item.line == nil || controller.audioURL(item.file) == nil)
+            .disabled(controller.sample(item).flatMap { controller.audioURL($0.file) } == nil)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.line?.text ?? "").lineLimit(2).textSelection(.enabled)
+                if !said.text.isEmpty { Text(said.text).lineLimit(2).textSelection(.enabled) }
                 Button {
-                    open(item.file)
+                    if let file = controller.sample(item)?.file ?? item.members.first?.file { open(file) }
                 } label: {
-                    Text("\(controller.label(item)) · \(RecordingLayout.length(item.seconds)) · \(item.start.stamp)")
+                    Text(([controller.label(item), RecordingLayout.length(item.seconds),
+                           item.recordings > 1 ? "\(item.recordings) recordings" : nil, said.at?.stamp] as [String?])
+                        .compactMap { $0 }.joined(separator: " · "))
                 }
                 .buttonStyle(.plain)
                 .font(.small)

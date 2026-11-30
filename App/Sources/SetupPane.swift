@@ -184,9 +184,7 @@ struct SetupPane: View {
         }
     }
 
-    static func split(_ typed: String) -> [String] {
-        typed.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-    }
+    static func split(_ typed: String) -> [String] { SpeechOptions.words(from: typed) }
 
     private func saveWords() {
         controller.setVocabulary(Self.split(words), language: controller.settings.language)
