@@ -19,6 +19,9 @@ final class FakePendant {
     var ignoreAdvances = 0
     /// Lose one DATA notification in the next transfer.
     var loseOneNotification = false
+    /// Send a stray ACK after every DONE, as a real 3.0.21 pendant was seen
+    /// to (the copy then failed with "refused, code 0/10" every window).
+    var strayAcks = false
     private var dataSent = 0
 
     init(modern: Bool) { self.modern = modern }
@@ -73,6 +76,7 @@ final class FakePendant {
             // 3.0.21 frees what it sent, without being asked.
             if !modern { free(to: start + UInt64(count)) }
             notify([0x04, 0x00] + be(start + UInt64(count)))
+            if strayAcks { notify([0x01, 0x00]) }
         case 0x12:
             if ignoreAdvances > 0 { ignoreAdvances -= 1; return }
             let seq = bytes.be64(1)

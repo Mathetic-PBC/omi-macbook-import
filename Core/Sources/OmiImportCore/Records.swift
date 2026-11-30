@@ -30,6 +30,30 @@ public struct PendantRecord: Equatable {
         return Date(timeIntervalSince1970: TimeInterval(raw))
     }
 
+    /// Earliest believable stamp: 2024-01-01. The pendant can't have recorded
+    /// before it was made, and 3.0.21 stores nothing while its clock is unset.
+    public static let earliest: UInt32 = 1_704_067_200
+
+    /// Whether the record is what the pendant writes, as opposed to damaged
+    /// storage read back as a record. On a real pendant (3.0.21, 2026-11-30)
+    /// a stretch of the ring held records whose times were scattered from
+    /// 1970 to 2037 and whose "frames" were noise; each became a recording a
+    /// fraction of a second long. The pendant's frames are each one mono
+    /// Opus frame of 20 ms (TOC 0xB8 on 3.0.21; an encoder may switch modes,
+    /// so only the shape is checked). A random byte has that shape about one
+    /// time in 26, so a record of five noise "frames" passes about once in
+    /// ten million, and a random time is believable about one time in fifty.
+    public func isSound(now: Date = Date()) -> Bool {
+        let frames = frames
+        guard !frames.isEmpty, frames.allSatisfy({ frame in
+            guard let toc = frame.first else { return false }
+            return toc & 0x07 == 0 && OpusPacket.samples(frame) == 960
+        }) else { return false }
+        let raw = rawTimestamp
+        if raw == 0 || raw & Self.uptimeFlag != 0 { return true }
+        return raw >= Self.earliest && TimeInterval(raw) <= now.timeIntervalSince1970 + 86_400
+    }
+
     /// The Opus frames in the record. A zero length byte is padding. A length
     /// that would run to the end of the payload is the firmware's dangling
     /// length byte (its frame went into the next record), and what follows it

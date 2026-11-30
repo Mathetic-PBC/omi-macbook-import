@@ -64,6 +64,36 @@ final class AssembleTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: layout.incomingFolder.path), [])
     }
 
+    /// Copying a long backlog: a recording that reaches the end of what has
+    /// been copied so far waits for the rest, however old its audio is.
+    func testABacklogIsNotCutAtEachWindow() throws {
+        let all = RecordMaker.records(frames: frames, start: t0, seconds: 40)
+        let half = all.count / 2
+        let ring = journal("ring-a")
+        try ring.append(records(Array(all[..<half])))
+        let assembler = Assembler(layout: layout)
+        let later = date(t0 + 86_400)
+        XCTAssertEqual(try assembler.run(device: "Omi", firmware: nil, moreToCome: true, now: later).count, 0)
+        try ring.append(records(Array(all[half...]), from: UInt64(half)))
+        let written = try assembler.run(device: "Omi", firmware: nil, moreToCome: false, now: later)
+        XCTAssertEqual(written.count, 1)
+        XCTAssertEqual(written[0].seconds, 40, accuracy: 0.5)
+    }
+
+    /// Damaged records already in a journal are set aside, and only the
+    /// sound ones become a recording.
+    func testDamagedRecordsInAJournalAreSetAside() throws {
+        let good = records(RecordMaker.records(frames: frames, start: t0, seconds: 10))
+        let noise = PendantRecord(seq: UInt64(good.count), bytes: RecordMaker.record(time: 482_000_000, frames: [Data([0x45, 1, 2])]))
+        let ring = journal("ring-a")
+        try ring.append(good + [noise])
+        let written = try Assembler(layout: layout).run(device: "Omi", firmware: nil, now: date(t0 + 3600))
+        XCTAssertEqual(written.count, 1)
+        XCTAssertEqual(written[0].seconds, 10, accuracy: 0.5)
+        XCTAssertTrue(ring.load().isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: layout.stateFolder.appendingPathComponent("ring-a.rejected").path))
+    }
+
     /// A conversation still going on isn't written until it has been quiet
     /// for a minute, and what arrives meanwhile joins it.
     func testAConversationInProgressWaits() throws {

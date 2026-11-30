@@ -100,7 +100,7 @@ final class DrainTests: XCTestCase {
 
     func testDrainsEverythingAndFreesIt() throws {
         let pendant = FakePendant(modern: true)
-        let records = RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 30)
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 30)
         records.forEach(pendant.add)
         XCTAssertGreaterThan(records.count, 120) // several windows of 50
 
@@ -124,7 +124,7 @@ final class DrainTests: XCTestCase {
         for chunk in [1, 7, 443, 444, 445, 1000] {
             let pendant = FakePendant(modern: true)
             pendant.chunk = chunk
-            let records = RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 2)
+            let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 2)
             records.forEach(pendant.add)
             let key = "ring-chunk-\(chunk)"
             drain(pendant, key: key)
@@ -136,7 +136,7 @@ final class DrainTests: XCTestCase {
     /// The next run tells it first, and copies nothing twice.
     func testResumesAfterStoppingBeforeTheAdvance() throws {
         let pendant = FakePendant(modern: true)
-        let records = RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 20)
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 20)
         records.forEach(pendant.add)
 
         // First run: the ADVANCE for the first window is never answered, and
@@ -161,7 +161,7 @@ final class DrainTests: XCTestCase {
     /// firmware that waits for confirmation the window is read again.
     func testALostNotificationIsReadAgain() throws {
         let pendant = FakePendant(modern: true)
-        let records = RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 5)
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 5)
         records.forEach(pendant.add)
         pendant.loseOneNotification = true
         let events = drain(pendant)
@@ -173,7 +173,7 @@ final class DrainTests: XCTestCase {
     /// next run carries on. On 3.0.24 nothing is lost.
     func testConnectionLostMidWindow() throws {
         let pendant = FakePendant(modern: true)
-        let records = RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 10)
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 10)
         records.forEach(pendant.add)
         pendant.dropAfterData = 20
 
@@ -198,7 +198,7 @@ final class DrainTests: XCTestCase {
     /// and asks again from there.
     func testTimeoutMidWindowCarriesOn() throws {
         let pendant = FakePendant(modern: true)
-        let records = RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 6)
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 6)
         records.forEach(pendant.add)
         pendant.dropAfterData = 10
         var events: [DrainSession.Event] = []
@@ -217,7 +217,7 @@ final class DrainTests: XCTestCase {
     /// records itself.
     func testLegacyFirmware() throws {
         let pendant = FakePendant(modern: false)
-        let records = RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 12, legacyTail: true)
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 12, legacyTail: true)
         records.forEach(pendant.add)
         let events = drain(pendant)
         XCTAssertEqual(events.last, .caughtUp(copied: records.count))
@@ -226,6 +226,61 @@ final class DrainTests: XCTestCase {
         XCTAssertEqual(RecordJournal(folder: folder, key: "ring-test").load().map(\.bytes), records)
         XCTAssertTrue(pendant.commands.contains { $0.first == 0x12 })
         XCTAssertFalse(pendant.commands.contains { $0.first == 0x15 })
+    }
+
+    /// A stray ACK after each window is not a refusal: the copy carries on
+    /// to the end in one go.
+    func testStrayAcksDoNotStopTheCopy() throws {
+        let pendant = FakePendant(modern: false)
+        pendant.strayAcks = true
+        let records = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 30)
+        records.forEach(pendant.add)
+        // Replies arrive one after another, as over Bluetooth, not inside
+        // the call that caused them.
+        var events: [DrainSession.Event] = []
+        var queue: [Data] = []
+        let journal = RecordJournal(folder: folder, key: "ring-test")
+        let session = DrainSession(window: 50, send: { pendant.write($0) }, journalFor: { _ in journal }, events: { events.append($0) })
+        pendant.deliver = { queue.append($0) }
+        session.start()
+        while !queue.isEmpty { session.received(queue.removeFirst()) }
+        XCTAssertEqual(events.last, .caughtUp(copied: records.count))
+        XCTAssertFalse(events.contains { if case .failed = $0 { return true } else { return false } })
+        XCTAssertEqual(RecordJournal(folder: folder, key: "ring-test").load().map(\.bytes), records)
+    }
+
+    /// Damaged storage read back as records is set aside, not journaled.
+    func testDamagedRecordsAreSetAside() throws {
+        let pendant = FakePendant(modern: false)
+        let good = RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 4)
+        var noise = SystemRandomNumberGenerator()
+        let damaged = (0..<20).map { _ in Data((0..<444).map { _ in UInt8.random(in: 0...255, using: &noise) }) }
+        (good + damaged + good).forEach(pendant.add)
+        let events = drain(pendant)
+        XCTAssertEqual(events.last, .caughtUp(copied: good.count * 2 + damaged.count))
+        let journal = RecordJournal(folder: folder, key: "ring-test")
+        XCTAssertEqual(journal.load().map(\.bytes), good + good)
+        let rejected = try Data(contentsOf: folder.appendingPathComponent("ring-test.rejected"))
+        XCTAssertGreaterThan(rejected.count, 0)
+        XCTAssertLessThanOrEqual(rejected.count, damaged.count * (8 + 444))
+    }
+
+    /// The records a real pendant sent from a damaged stretch of its ring.
+    func testRecordsFromADamagedRingAreNotSound() {
+        let now = Date(timeIntervalSince1970: 1_796_025_600)
+        let seen: [(UInt32, [UInt8])] = [
+            (1_947_259_548, [0x9b, 0xac, 0xf5, 0x1f, 0x31]),
+            (482_000_000, [0x45, 0x10, 0x20]),
+        ]
+        for (time, bytes) in seen {
+            let record = PendantRecord(seq: 0, bytes: RecordMaker.record(time: time, frames: [Data(bytes)]))
+            XCTAssertFalse(record.isSound(now: now))
+        }
+        let real = PendantRecord(seq: 0, bytes: RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 1)[0])
+        XCTAssertTrue(real.isSound(now: now))
+        // A sound frame stamped years ago, or next year, is not.
+        let old = PendantRecord(seq: 0, bytes: RecordMaker.record(time: 482_000_000, frames: [frames[0]]))
+        XCTAssertFalse(old.isSound(now: now))
     }
 
     func testNothingStored() {
@@ -238,7 +293,7 @@ final class DrainTests: XCTestCase {
     func testSilentRecordsAreNotKept() throws {
         let pendant = FakePendant(modern: true)
         pendant.add(Data(repeating: 0, count: 444))
-        RecordMaker.records(frames: frames, start: 1_800_000_000, seconds: 1).forEach(pendant.add)
+        RecordMaker.records(frames: frames, start: 1_795_000_000, seconds: 1).forEach(pendant.add)
         pendant.add(Data(repeating: 0, count: 444))
         let total = pendant.records.count
         drain(pendant)

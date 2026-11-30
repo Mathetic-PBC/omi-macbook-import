@@ -81,6 +81,19 @@ public final class RecordJournal {
         return records
     }
 
+    /// Sets damaged records aside in `<key>.rejected`, in the journal's own
+    /// format, so they can be looked at but never become recordings. Kept
+    /// to a few megabytes; the oldest go first.
+    public func reject(_ records: [PendantRecord]) {
+        guard !records.isEmpty else { return }
+        let url = url.deletingPathExtension().appendingPathExtension("rejected")
+        var data = (try? Data(contentsOf: url)) ?? Data()
+        data.append(Self.encode(records))
+        let cap = 4 * 1024 * 1024 / Self.entrySize * Self.entrySize
+        if data.count > cap { data = data.suffix(cap) }
+        try? data.write(to: url, options: .atomic)
+    }
+
     /// Keeps only the records the test passes.
     public func keep(where test: (PendantRecord) -> Bool) throws {
         let all = load()
@@ -173,10 +186,27 @@ public struct Assembler {
     /// Writes every recording that is over: one whose last audio is more
     /// than a minute old, or all of them when `closeAll`. Returns what was
     /// written.
+    ///
+    /// `moreToCome`: the pendant still holds records that haven't been
+    /// copied, so the last recording may carry on in them, however old its
+    /// audio is. It is held back until the copy catches up. Without this a
+    /// long backlog came out cut at every copy window, a recording every four
+    /// minutes.
     @discardableResult
-    public func run(device: String, firmware: String?, closeAll: Bool = false, now: Date = Date()) throws -> [Recording] {
+    public func run(device: String, firmware: String?, closeAll: Bool = false, moreToCome: Bool = false,
+                    now: Date = Date()) throws -> [Recording] {
         let journals = RecordJournal.all(in: layout.stateFolder)
         var ledger = Ledger.load(from: layout.ledgerURL)
+
+        // Damaged records already in a journal (copied before they were
+        // checked for) go aside, not into recordings.
+        for journal in journals {
+            let damaged = journal.load().filter { !$0.frames.isEmpty && !$0.isSound(now: now) }
+            guard !damaged.isEmpty else { continue }
+            journal.reject(damaged)
+            let seqs = Set(damaged.map(\.seq))
+            try journal.keep { !seqs.contains($0.seq) }
+        }
 
         var trusted: [[TimedRecord]] = []
         var apart: [(segment: Segment, over: Bool)] = []
@@ -205,7 +235,9 @@ public struct Assembler {
             try ledger.save(to: layout.ledgerURL)
             written.append(recording)
         }
-        for segment in Segmenter.split(Segmenter.merge(trusted)) {
+        var line = Segmenter.split(Segmenter.merge(trusted))
+        if moreToCome, !closeAll, !line.isEmpty { line.removeLast() }
+        for segment in line {
             guard let end = segment.end, closeAll || now.timeIntervalSince(end) > Segmenter.gap else { continue }
             try finish(segment)
         }

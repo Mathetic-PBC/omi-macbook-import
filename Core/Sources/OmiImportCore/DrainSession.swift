@@ -17,6 +17,9 @@ public final class DrainSession {
         case info(RingInfo)
         /// Records copied so far this session, and how many there were to copy.
         case progress(done: Int, total: Int)
+        /// A window is on disk: how many records, how long it took from the
+        /// READ to the DONE, and how many were thrown out as damaged.
+        case saved(records: Int, seconds: TimeInterval, rejected: Int)
         /// Every record is copied: the pendant has nothing unread.
         case caughtUp(copied: Int)
         case failed(String)
@@ -47,7 +50,10 @@ public final class DrainSession {
     private var total = 0
     private var copied = 0
     private var emptyWindows = 0
+    private var readAt = Date()
     public private(set) var lastActivity = Date()
+    /// What the pendant last said it holds.
+    public var latest: RingInfo? { info }
 
     public init(window: UInt32 = DrainSession.window,
                 send: @escaping (Data) -> Void,
@@ -86,15 +92,22 @@ public final class DrainSession {
         case (.awaitingInfo, .info(let info)):
             handle(info)
 
-        case (.awaitingInfo, .ack(let status)):
-            finish(.failed(status == StorageReply.notReady
-                ? "The pendant's storage isn't ready. It will be tried again."
-                : "The pendant refused to say what it has stored (code \(status))."))
+        case (.awaitingInfo, .ack):
+            // The pendant answers some commands twice, and an ACK can arrive
+            // after the reply it belongs to (3.0.21 does this after a READ and
+            // an ADVANCE). The official app ignores ACKs it isn't waiting for;
+            // so does this. If INFO never comes, the timeout says so.
+            break
 
         case (.awaitingBegin, .readBegin(let start, _)):
             buffer = Data()
             pending = []
+            readAt = Date()
             phase = .reading(start: start)
+
+        case (.awaitingBegin, .ack(0)):
+            // A late ACK for an earlier command, not an answer to the READ.
+            break
 
         case (.awaitingBegin, .ack(let status)):
             // 9: a transfer is already running (one left over from before);
@@ -180,15 +193,22 @@ public final class DrainSession {
         pending = []
         buffer = Data()
         guard let journal, let info else { return }
+        var rejected = 0
         do {
-            // Records with no audio aren't kept, but count as handled.
+            // Records with no audio aren't kept, but count as handled. Damaged
+            // ones (frames that aren't the pendant's Opus, or a time that can't
+            // be) are set aside, not made into recordings.
             let audible = records.filter { !$0.frames.isEmpty }
-            try journal.append(audible)
+            let sound = audible.filter { $0.isSound() }
+            rejected = audible.count - sound.count
+            if rejected > 0 { journal.reject(audible.filter { !$0.isSound() }) }
+            try journal.append(sound)
             if let last = records.last { try journal.markHandled(through: last.seq) }
         } catch {
             finish(.failed("Couldn't save what the pendant sent: \(error.localizedDescription)"))
             return
         }
+        events(.saved(records: records.count, seconds: Date().timeIntervalSince(readAt), rejected: rejected))
         copied += records.count
         emptyWindows = records.isEmpty ? emptyWindows + 1 : 0
         let next = start + UInt64(records.count)
@@ -217,7 +237,7 @@ public final class DrainSession {
             // whether this one took.
             askForInfo()
         case .awaitingInfo, .awaitingBegin:
-            finish(.failed("The pendant stopped answering. It will be tried again."))
+            finish(.failed("The pendant stopped answering."))
         case .idle, .finished:
             break
         }
@@ -227,7 +247,9 @@ public final class DrainSession {
     /// was still arriving is saved as far as it got.
     public func connectionLost() {
         if case .reading = phase, !pending.isEmpty, let journal {
-            try? journal.append(pending.filter { !$0.frames.isEmpty })
+            let audible = pending.filter { !$0.frames.isEmpty }
+            journal.reject(audible.filter { !$0.isSound() })
+            try? journal.append(audible.filter { $0.isSound() })
             if let last = pending.last { try? journal.markHandled(through: last.seq) }
         }
         pending = []

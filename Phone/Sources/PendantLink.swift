@@ -84,7 +84,7 @@ struct PendantSettings: Equatable {
 final class PendantLink: NSObject {
     /// How often what the pendant has stored is asked for while connected.
     static let interval: TimeInterval = 5 * 60
-    private static let retry: TimeInterval = 60
+    private static let retry: TimeInterval = 10
     private static let restoreKey = "com.mathetic.OmiRelay.pendant"
 
     private let queue = DispatchQueue(label: "com.mathetic.OmiRelay.pendant")
@@ -105,6 +105,8 @@ final class PendantLink: NSObject {
 
     // One copy.
     private var session: DrainSession?
+    /// The pendant held uncopied records when last asked.
+    private var behind = false
     private var storageNotifying = false
     private var clockRead = false
     private var preflightDeadline: Date?
@@ -466,6 +468,7 @@ final class PendantLink: NSObject {
     private func handle(_ event: DrainSession.Event) {
         switch event {
         case .info(let info):
+            behind = info.unread > 0
             Log.write("ring: read \(info.readSeq) write \(info.writeSeq) holds \(info.capacity) records, dropped \(info.dropped), caps \(info.capabilities), ring \(info.ringID.map { String($0, radix: 16) } ?? "none")")
             if info.dropped > 0 { Log.write("the pendant overwrote \(info.dropped) records before they were copied") }
             // Firmware from 3.0.24 stores while connected, so nothing needs
@@ -487,11 +490,18 @@ final class PendantLink: NSObject {
             heardAudio()
             progress(total > 0 ? min(1, Double(done) / Double(total)) : nil)
             status("Copying \(formatBytes(done * PendantRecord.size)) of \(formatBytes(total * PendantRecord.size))")
+        case .saved(let records, let seconds, let rejected):
+            let rate = Double(records * PendantRecord.size) / max(0.1, seconds) / 1024
+            Log.write("window: \(records) records in \(String(format: "%.1f", seconds)) s, \(Int(rate)) KB/s\(rejected > 0 ? ", \(rejected) damaged set aside" : "")")
+            // A long backlog: send on what is finished as it goes, not hours
+            // later when the copy is done.
+            if Date().timeIntervalSince(lastAssemble) >= 60 { assemble() }
         case .caughtUp(let copied):
             if let connectedAt, copied > 0 {
                 let seconds = max(0.1, Date().timeIntervalSince(connectedAt))
                 Log.write("copied \(copied) records, \(Int(seconds)) s after connecting")
             }
+            behind = false
             finishCopy(nextIn: Self.interval)
         case .failed(let message):
             Log.write("copy failed: \(message)")
@@ -557,7 +567,12 @@ final class PendantLink: NSObject {
     private func assemble() {
         lastAssemble = Date()
         do {
-            let written = try Assembler(layout: layout).run(device: peripheral?.name ?? "Omi", firmware: firmware)
+            // While the pendant still holds uncopied records, the newest
+            // recording may carry on in them: hold it back.
+            let unread = session?.latest.map { $0.unread > 0 } ?? false
+            let moreToCome = peripheral?.state == .connected && (unread || behind)
+            let written = try Assembler(layout: layout).run(device: peripheral?.name ?? "Omi", firmware: firmware,
+                                                            moreToCome: moreToCome)
             for recording in written {
                 Log.write("wrote \(recording.file): \(Int(recording.seconds)) s, \(recording.bytes) bytes")
             }
