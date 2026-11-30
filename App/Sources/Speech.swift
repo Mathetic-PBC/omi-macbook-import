@@ -9,7 +9,8 @@ import OmiImportCore
 /// over a pipe, and closes the pipe when there are no more; the helper then
 /// exits and the memory goes back. Between jobs nothing is held.
 ///
-///     app → helper   {"file": "2026-11-18/….opus", "audio": "/full/path.opus"}
+///     app → helper   {"file": "2026-11-18/….opus", "audio": "/full/path.opus",
+///                     "options": {"vocabulary": ["Engelbart"], "language": "en"}}
 ///     helper → app   {"status": "Getting the speech models"}
 ///                    {"file": "…", "result": {…}}   or   {"file": "…", "error": "…"}
 @MainActor
@@ -22,6 +23,10 @@ final class SpeechQueue {
     private var process: Process?
     private var input: FileHandle?
     private var buffer = Data()
+    /// Custom words and language, sent with every recording from now on.
+    /// A recording already transcribed keeps what it had until it is
+    /// transcribed again.
+    var options = SpeechOptions()
 
     init(controller: ImportController) {
         self.controller = controller
@@ -30,6 +35,7 @@ final class SpeechQueue {
     struct Job: Codable {
         var file: String
         var audio: String
+        var options: SpeechOptions?
     }
 
     struct Reply: Codable {
@@ -85,7 +91,7 @@ final class SpeechQueue {
             current = file
             controller.setSpeechStatus(waiting.isEmpty && done == 0 ? "Transcribing" : "Transcribing \(done + 1) of \(done + 1 + waiting.count)")
             controller.setTranscribing(file)
-            var line = try JSONEncoder().encode(Job(file: file, audio: folder.appendingPathComponent(file).path))
+            var line = try JSONEncoder().encode(Job(file: file, audio: folder.appendingPathComponent(file).path, options: options))
             line.append(0x0A)
             try input?.write(contentsOf: line)
         } catch {
@@ -175,7 +181,7 @@ final class SpeechQueue {
 protocol SpeechEngine {
     var name: String { get }
     func prepare(status: (String) -> Void) async throws
-    func transcribe(_ audio: URL) async throws -> SpeechResult
+    func transcribe(_ audio: URL, options: SpeechOptions) async throws -> SpeechResult
 }
 
 /// The helper: reads jobs from standard input until it closes, then exits.
@@ -199,7 +205,7 @@ enum SpeechWorker {
                         try await engine.prepare { say(.init(status: $0)) }
                         ready = true
                     }
-                    let result = try await engine.transcribe(URL(fileURLWithPath: job.audio))
+                    let result = try await engine.transcribe(URL(fileURLWithPath: job.audio), options: job.options ?? SpeechOptions())
                     say(.init(file: job.file, result: result))
                 } catch {
                     say(.init(file: job.file, error: "\(error)"))
@@ -224,7 +230,7 @@ enum SpeechWorker {
 struct CannedSpeech: SpeechEngine {
     let name = "canned speech (test)"
     func prepare(status: (String) -> Void) async throws {}
-    func transcribe(_ audio: URL) async throws -> SpeechResult {
+    func transcribe(_ audio: URL, options: SpeechOptions) async throws -> SpeechResult {
         var a = [Float](repeating: 0, count: 8), b = a
         a[0] = 1
         b[1] = 1
