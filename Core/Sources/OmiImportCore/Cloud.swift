@@ -204,7 +204,7 @@ extension RecordingLayout {
         if let category = Self.clean(structured?.category) { lines.append("- Category: \(category)") }
         if let folder = Self.clean(conversation.folderName) { lines.append("- Folder: \(folder)") }
         if let place = Self.clean(conversation.geolocation?.address) { lines.append("- Place: \(place)") }
-        lines.append("- Omi conversation: \(conversation.id)")
+        lines.append("- Cloud id: \(conversation.id)")
         if let overview = Self.clean(structured?.overview) { lines += ["", overview] }
         if let items = structured?.actionItems, !items.isEmpty {
             lines += ["", "## Action items", ""]

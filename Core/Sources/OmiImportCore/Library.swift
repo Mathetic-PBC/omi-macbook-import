@@ -67,38 +67,78 @@ public struct RecordingLayout {
     /// once it has been transcribed, what was said. Each line of the
     /// transcript carries the speaker's name and the time of day.
     public func note(for recording: Recording, transcript: Transcript? = nil, people: People = People()) -> String {
-        let audioFile = (recording.file as NSString).lastPathComponent
-        let start = format("yyyy-MM-dd HH:mm:ss xxx", recording.start)
-        let heading = format("EEEE d MMMM yyyy, HH:mm", recording.start)
+        note(for: [recording], transcripts: transcript.map { [recording.file: $0] } ?? [:], people: people,
+             in: noteURL(for: recording.file).deletingLastPathComponent())
+    }
+
+    /// The note for a conversation: its recordings in order, as one note.
+    /// Audio links are relative to `directory`, where the note is kept.
+    public func note(for parts: [Recording], transcripts: [String: Transcript], people: People, in directory: URL) -> String {
+        guard let first = parts.first else { return "" }
+        let seconds = parts.reduce(0) { $0 + $1.seconds }
         var lines = [
-            "# Omi · \(heading)",
+            "# \(format("EEEE d MMMM yyyy, HH:mm", first.start))",
             "",
-            "- Started: \(start)",
-            "- Length: \(Self.length(recording.seconds))",
+            "- Started: \(format("yyyy-MM-dd HH:mm:ss xxx", first.start))",
+            "- Length: \(Self.length(seconds))\(parts.count > 1 ? " in \(parts.count) parts" : "")",
         ]
-        if let transcript, !transcript.lines.isEmpty {
-            let names = transcript.personIDs.map { people.label($0) }
+        let heard = parts.compactMap { part in transcripts[part.file].map { (part, $0) } }
+        if heard.contains(where: { !$0.1.lines.isEmpty }) {
+            var spoke: [String: Double] = [:]
+            for (_, transcript) in heard {
+                for voice in transcript.voices where !voice.person.isEmpty { spoke[voice.person, default: 0] += voice.seconds }
+            }
+            let names = spoke.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.map { people.label($0.key) }
             if !names.isEmpty { lines.append("- Speakers: \(names.joined(separator: ", "))") }
         }
-        lines.append("- Audio: [\(audioFile)](\(audioFile.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? audioFile))")
-        lines.append("- Pendant: \(recording.device)\(recording.firmware.map { ", firmware \($0)" } ?? "")")
-        if let note = recording.clockNote { lines.append("- Clock: \(note)") }
-        lines.append("- Imported: \(format("yyyy-MM-dd HH:mm", recording.importedAt))")
-        guard let transcript else { return lines.joined(separator: "\n") + "\n" }
-        lines.append("- Transcribed: \(format("yyyy-MM-dd HH:mm", transcript.madeAt)), on this Mac, by \(transcript.engine)")
+        let links = parts.map { part -> String in
+            let name = (part.file as NSString).lastPathComponent
+            let path = Self.relativePath(from: directory, to: folder.appendingPathComponent(part.file))
+            return "[\(name)](\(path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path))"
+        }
+        lines.append("- Audio: \(links.joined(separator: ", "))")
+        lines.append("- Pendant: \(first.device)\(first.firmware.map { ", firmware \($0)" } ?? "")")
+        if let note = parts.lazy.compactMap(\.clockNote).first { lines.append("- Clock: \(note)") }
+        lines.append("- Imported: \(format("yyyy-MM-dd HH:mm", first.importedAt))")
+        guard let latest = heard.max(by: { $0.1.madeAt < $1.1.madeAt })?.1 else { return lines.joined(separator: "\n") + "\n" }
+        let some = heard.count < parts.count ? ", \(heard.count) of \(parts.count) parts so far" : ""
+        lines.append("- Transcribed: \(format("yyyy-MM-dd HH:mm", latest.madeAt)), on this Mac, by \(latest.engine)\(some)")
         lines.append("")
         lines.append("## Transcript")
-        if transcript.lines.isEmpty {
+        let said = heard.flatMap { part, transcript in transcript.lines.map { (part, transcript, $0) } }
+            .sorted { $0.0.start.addingTimeInterval($0.2.start) < $1.0.start.addingTimeInterval($1.2.start) }
+        if said.isEmpty {
             lines.append("")
             lines.append("No speech found.")
         }
-        for line in transcript.lines {
+        for (part, transcript, line) in said {
             let person = transcript.voices.indices.contains(line.voice) ? transcript.voices[line.voice].person : ""
-            let time = format("HH:mm:ss", recording.start.addingTimeInterval(line.start))
+            let time = format("HH:mm:ss", part.start.addingTimeInterval(line.start))
             lines.append("")
             lines.append("**\(people.label(person))** (\(time)) \(line.text)")
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The plain note an earlier version wrote at import, which began with
+    /// the hardware's name. Still the app's own, so still replaced.
+    func legacyNote(for recording: Recording) -> String {
+        let plain = note(for: recording)
+        guard let end = plain.firstIndex(of: "\n") else { return plain }
+        return "# Omi · " + plain[plain.index(plain.startIndex, offsetBy: 2)..<end] + plain[end...]
+    }
+
+    /// True when this is a note the app wrote at import, now or before.
+    public func isPlainNote(_ data: Data, for recording: Recording) -> Bool {
+        data == Data(note(for: recording).utf8) || data == Data(legacyNote(for: recording).utf8)
+    }
+
+    /// A path from one folder to a file, with ".." where needed.
+    static func relativePath(from directory: URL, to file: URL) -> String {
+        let from = directory.standardizedFileURL.pathComponents, to = file.standardizedFileURL.pathComponents
+        var shared = 0
+        while shared < from.count, shared < to.count - 1, from[shared] == to[shared] { shared += 1 }
+        return (Array(repeating: "..", count: from.count - shared) + to[shared...]).joined(separator: "/")
     }
 
     /// Writes a recording's note, unless a person has changed the one that
@@ -110,7 +150,7 @@ public struct RecordingLayout {
     public func write(note: String, for recording: Recording, previous: String?) throws -> String? {
         let url = noteURL(for: recording.file)
         if let existing = try? Data(contentsOf: url) {
-            let ours = previous.map { $0 == existing.sha256 } ?? (existing == Data(self.note(for: recording).utf8))
+            let ours = previous.map { $0 == existing.sha256 } ?? isPlainNote(existing, for: recording)
             guard ours else { return nil }
         }
         let data = Data(note.utf8)

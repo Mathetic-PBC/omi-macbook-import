@@ -118,7 +118,7 @@ final class CloudTests: XCTestCase {
         - Category: personal
         - Folder: Family
         - Place: UCSD
-        - Omi conversation: conv_1
+        - Cloud id: conv_1
 
         About thing 1.
 

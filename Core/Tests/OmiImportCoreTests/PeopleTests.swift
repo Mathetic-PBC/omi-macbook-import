@@ -155,7 +155,7 @@ final class PeopleTests: XCTestCase {
 
         let note = layout.note(for: recording, transcript: transcript, people: people)
         XCTAssertEqual(note, """
-        # Omi · Wednesday 18 November 2026, 11:06
+        # Wednesday 18 November 2026, 11:06
 
         - Started: 2026-11-18 11:06:40 +00:00
         - Length: 1 min 35 s
