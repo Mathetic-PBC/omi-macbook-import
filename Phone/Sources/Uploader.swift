@@ -1,5 +1,6 @@
 import Foundation
 import OmiImportCore
+import UIKit
 
 /// Leaves finished recordings in the mailbox for the Mac.
 ///
@@ -24,7 +25,18 @@ final class Uploader: NSObject {
     private var again = false
     private var waiters: [String: CheckedContinuation<Bool, Never>] = [:]
     /// What iOS wants called once it has delivered a batch of upload results.
-    var whenEventsDelivered: (() -> Void)?
+    /// Main queue only. The session can finish delivering before the app
+    /// delegate hands this over (the app's start creates the session first),
+    /// so that is remembered and the handler called as soon as it comes.
+    var whenEventsDelivered: (() -> Void)? {
+        didSet {
+            guard eventsDelivered, let handler = whenEventsDelivered else { return }
+            eventsDelivered = false
+            whenEventsDelivered = nil
+            handler()
+        }
+    }
+    private var eventsDelivered = false
 
     /// Where recordings are encrypted before they go.
     private var outbox: URL { layout.stateFolder.appendingPathComponent("outbox", isDirectory: true) }
@@ -82,7 +94,12 @@ final class Uploader: NSObject {
         running = true
         lock.unlock()
         Task.detached(priority: .utility) { [self] in
+            // Encrypting and the short requests around the uploads take a few
+            // seconds; asked for, iOS lets them finish when the phone locks.
+            // The uploads themselves are the background session's.
+            let background = await MainActor.run { UIApplication.shared.beginBackgroundTask(withName: "send") {} }
             await pump()
+            await MainActor.run { UIApplication.shared.endBackgroundTask(background) }
             if finished() { kick() }
         }
     }
@@ -163,7 +180,6 @@ final class Uploader: NSObject {
 
         // A part's file is deleted when its upload succeeds, so the files
         // left are the parts still to go.
-        let cellular = UserDefaults.standard.object(forKey: "useCellular") as? Bool ?? true
         let inFlight = Set(await session.allTasks.filter { $0.state == .running }.compactMap(\.taskDescription))
         try await withThrowingTaskGroup(of: Bool.self) { group in
             for index in 0..<staged.parts {
@@ -179,7 +195,8 @@ final class Uploader: NSObject {
                         var request = URLRequest(url: links[index])
                         request.httpMethod = "PUT"
                         request.setValue("application/octet-stream", forHTTPHeaderField: "content-type")
-                        request.allowsCellularAccess = cellular
+                        // Cellular too: overnight, away from Wi-Fi, is when it matters.
+                        request.allowsCellularAccess = true
                         let task = session.uploadTask(with: request, fromFile: part)
                         task.taskDescription = name
                         task.resume()
@@ -215,8 +232,12 @@ extension Uploader: URLSessionTaskDelegate {
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         DispatchQueue.main.async {
-            self.whenEventsDelivered?()
-            self.whenEventsDelivered = nil
+            if let handler = self.whenEventsDelivered {
+                self.whenEventsDelivered = nil
+                handler()
+            } else {
+                self.eventsDelivered = true
+            }
         }
     }
 }

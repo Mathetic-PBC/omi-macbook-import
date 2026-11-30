@@ -227,6 +227,9 @@ public enum UpdateGate: Equatable, Sendable {
     case busy
 
     public static let minimumBattery = 50
+    /// About 30 s of audio. Firmware from 3.0.24 stores while connected, so
+    /// its ring is never quite empty; this much is not worth a question.
+    public static let negligibleRecords = 330
 
     /// Nil when the update may go ahead.
     public static func check(connected: Bool, battery: Int?, uncopiedRecords: Int?, copying: Bool,
@@ -235,7 +238,7 @@ public enum UpdateGate: Equatable, Sendable {
         guard connected else { return .notConnected }
         guard let battery, battery >= minimumBattery else { return .batteryLow(battery) }
         if copying { return .copying }
-        if let records = uncopiedRecords, records > 0, !acceptLoss {
+        if let records = uncopiedRecords, records > negligibleRecords, !acceptLoss {
             return .uncopied(seconds: Double(records) * CopiedTally.secondsPerRecord)
         }
         return nil

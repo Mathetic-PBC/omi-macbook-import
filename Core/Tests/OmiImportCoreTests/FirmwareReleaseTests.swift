@@ -112,6 +112,8 @@ final class FirmwareReleaseTests: XCTestCase {
         guard case .uncopied(let seconds) = gate(unread: 21_600) else { return XCTFail() }
         XCTAssertEqual(seconds, 1_967, accuracy: 0.5)
         XCTAssertNil(gate(unread: 21_600, accept: true))
+        // What 3.0.24 stores between two copies isn't worth asking about.
+        XCTAssertNil(gate(unread: 300))
         // Battery comes before the question about losing audio.
         XCTAssertEqual(gate(battery: 20, unread: 100), .batteryLow(20))
     }
