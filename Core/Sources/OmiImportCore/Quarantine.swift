@@ -53,7 +53,7 @@ public struct Quarantine {
     public var ledgerURL: URL { folder.appendingPathComponent("ledger.json") }
 
     public enum Reason: String, Equatable {
-        /// A packet that isn't one mono 20 ms Opus frame, or no audio at all.
+        /// Most packets aren't one mono 20 ms Opus frame, or no audio at all.
         case shape
         /// Starts before 2024 or after tomorrow.
         case date
@@ -89,7 +89,10 @@ public struct Quarantine {
         guard let packets else { return .shape }
         // The first two packets are the Opus headers (RFC 7845 §5).
         let sound = packets.dropFirst(2)
-        if sound.isEmpty || !sound.allSatisfy(isPendantFrame) { return .shape }
+        // Most packets, not all: a real 4-minute recording of his had one
+        // odd packet in 12,994; damaged ones are bad nearly throughout.
+        let bad = sound.filter { !isPendantFrame($0) }.count
+        if sound.isEmpty || bad * 2 > sound.count { return .shape }
         return isPossible(start, now: now, calendar: calendar) ? nil : .date
     }
 

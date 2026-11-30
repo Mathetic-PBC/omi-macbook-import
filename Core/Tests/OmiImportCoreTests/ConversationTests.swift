@@ -59,6 +59,33 @@ final class ConversationTests: XCTestCase {
         XCTAssertNil(OggPackets.read(Data("not ogg".utf8)))
     }
 
+    /// Packets as Ogg pages, one packet a page (enough for `OggPackets`).
+    func ogg(_ packets: [Data]) -> Data {
+        var out = Data()
+        for packet in packets {
+            var lacing = [UInt8](repeating: 255, count: packet.count / 255)
+            lacing.append(UInt8(packet.count % 255))
+            out += Data("OggS".utf8) + Data(count: 22) + Data([UInt8(lacing.count)]) + Data(lacing) + packet
+        }
+        return out
+    }
+
+    /// One odd packet in a real recording (seen: 1 in 12,994) doesn't make
+    /// it damaged; mostly odd packets do.
+    func testARecordingIsDamagedOnlyWhenMostPacketsAre() throws {
+        let good = try XCTUnwrap(OggPackets.read(try fixture("voice-20ms")))
+        XCTAssertGreaterThan(good.count, 6)
+        let odd = Data([0x0B, 0, 0])
+        var one = good
+        one[3] = odd
+        let mostly = Array(good.prefix(2)) + good.dropFirst(2).enumerated().map { $0.offset % 4 == 0 ? $0.element : odd }
+        let audio = folder.appendingPathComponent("a.opus")
+        try ogg(one).write(to: audio)
+        XCTAssertNil(Quarantine.reason(start: t0, audio: audio, now: now))
+        try ogg(mostly).write(to: audio)
+        XCTAssertEqual(Quarantine.reason(start: t0, audio: audio, now: now), .shape)
+    }
+
     func testDamagedRecordingsAreMovedAsideWithTheirNotesAndTranscripts() throws {
         let sound = try file(at: t0, seconds: 30)
         let shape = try file(at: t0.addingTimeInterval(3600), seconds: 0.3, audio: "sine-10ms")
