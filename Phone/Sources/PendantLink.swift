@@ -666,6 +666,7 @@ final class PendantLink: NSObject {
         if let connectedAt {
             Log.write("connection lasted \(Int(Date().timeIntervalSince(connectedAt))) s\(signalNote)")
         }
+        connectedAt = nil
         session?.connectionLost()
         session = nil
         flushLive(all: true)
