@@ -85,7 +85,25 @@ final class Relay: ObservableObject {
         }
         if pairing != nil { Alerts.ask() }
         FirmwareCenter.shared.start(relay: self)
+        logPhoneState()
         tick()
+    }
+
+    /// Lock and foreground changes in the log, so a copy's speed can be read
+    /// against them: the same signal has copied at 7 and at 20 KB/s.
+    private func logPhoneState() {
+        let center = NotificationCenter.default
+        let lines: [(Notification.Name, String)] = [
+            (UIApplication.protectedDataWillBecomeUnavailableNotification, "phone locked"),
+            (UIApplication.protectedDataDidBecomeAvailableNotification, "phone unlocked"),
+            (UIApplication.didEnterBackgroundNotification, "app in the background"),
+            (UIApplication.willEnterForegroundNotification, "app in front"),
+        ]
+        for (name, line) in lines {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in Log.write(line) }
+        }
+        let app = UIApplication.shared
+        Log.write("app \(app.applicationState == .background ? "in the background" : "in front"), phone \(app.isProtectedDataAvailable ? "unlocked" : "locked")")
     }
 
     func reload() {
