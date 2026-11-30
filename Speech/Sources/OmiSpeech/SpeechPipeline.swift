@@ -116,6 +116,32 @@ public struct SpeechPipeline: Sendable {
         /// recording 20 dB too quiet went from 47.6 % of words wrong to
         /// 27.8 %; one at an ordinary level did not change (16.7 to 16.3 %).
         public var normalizeLevel = true
+        /// Custom words the recogniser should prefer (names, terms). Empty
+        /// loads nothing more; otherwise a second model of about 100 MB
+        /// listens for them (see `Recognizer`).
+        public var vocabulary: [String] = []
+        /// How much a custom word is favoured over what the recogniser heard
+        /// (FluidAudio's context-biasing weight; its default is 4.5).
+        public var vocabularyBoost = 3.0
+        /// How alike in spelling a heard word and a custom word must be
+        /// before one may replace the other, 0...1.
+        public var vocabularySimilarity = 0.5
+        /// And how well the custom word has to fit the sound, boost
+        /// included, before it goes in. With six custom words, on 34
+        /// minutes of the pendant's recordings, the boost and similarity
+        /// above put in "Mathetic" for "methodic" (score 0.8), "Anthropic"
+        /// for a misheard "anthropics" (-0.1), and 18 wrong ones
+        /// ("Hamming" for "having", "coming", "talking"; "Claude" for
+        /// "sure", "else"), all at -1.6 or lower. Over 2.3 hours a floor of
+        /// -1.0 still let "Claude" in for a correct "club" (-0.9). At a
+        /// boost of 0, FluidAudio's setting for dictation, nothing went in,
+        /// not even "Mathetic". One clearly right one is thin evidence.
+        public var vocabularyLeastScore = -0.5
+        /// A language code ("en", "ru", …). Parakeet v3 is then kept to that
+        /// language's alphabet; it has no way to be held to one language.
+        public var language: String?
+        /// Transcribe the words; off finds only who spoke when.
+        public var transcribeWords = true
 
         public init() {}
     }
@@ -152,6 +178,7 @@ public struct SpeechPipeline: Sendable {
         for source in sources where source.sampleRate != 16_000 {
             throw SpeechPipelineError.wrongSampleRate(source.sampleRate)
         }
+        let raw = sources
         var sources = sources
         if configuration.normalizeLevel {
             sources = try sources.map { GainSource(base: $0, gain: try SpeechLevel.gain(for: $0)) }
@@ -219,8 +246,8 @@ public struct SpeechPipeline: Sendable {
         }
 
         // Stage 2: the words.
-        try await loadRecognizer()
-        for (index, source) in sources.enumerated() {
+        if configuration.transcribeWords { try await loadRecognizer() }
+        for (index, source) in sources.enumerated() where configuration.transcribeWords {
             let start = clock.now
             let cuts = try PiecePlanner.cuts(
                 duration: source.duration, pieceSeconds: configuration.pieceSeconds,
@@ -249,11 +276,12 @@ public struct SpeechPipeline: Sendable {
         // Stage 3: put them together.
         let total = seconds(clock.now - began)
         let peak = ProcessMemory.current().peakFootprint
-        return sources.indices.map { index in
-            let output = diarized[index] ?? Diarizer.Output(turns: [], speakers: [])
+        return try sources.indices.map { index in
+            var output = diarized[index] ?? Diarizer.Output(turns: [], speakers: [])
             let speakers = TranscriptBuilder.speakers(of: words[index], turns: output.turns)
             var labelled = words[index]
             for position in labelled.indices { labelled[position].speaker = speakers[position] }
+            let sound = try SoundMeasure.traits(of: raw[index], turns: output.turns, words: labelled, speakers: &output.speakers)
             var one = statistics[index]
             one.diarizerLoadSeconds = diarizerLoad
             one.asrLoadSeconds = recognizerLoad
@@ -264,7 +292,7 @@ public struct SpeechPipeline: Sendable {
                 duration: sources[index].duration,
                 utterances: TranscriptBuilder.utterances(
                     words: labelled, speakers: speakers, maxPause: configuration.utterancePause),
-                speakers: output.speakers, words: labelled, turns: output.turns, statistics: one)
+                speakers: output.speakers, words: labelled, turns: output.turns, sound: sound, statistics: one)
         }
     }
 

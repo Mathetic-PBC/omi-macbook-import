@@ -48,6 +48,14 @@ public struct RecordingSpeaker: Sendable, Codable, Equatable {
     /// Voice embedding, length `SpeechPipeline.embeddingDimension`, scaled to
     /// unit length. Empty when the recording had too little of this voice.
     public var embedding: [Float]
+    /// Median level of this speaker's turns, dB relative to full scale,
+    /// as the pendant recorded it.
+    public var decibels: Double?
+    /// The middle of this speaker's longest turn, at most ten seconds: where
+    /// to hear them alone.
+    public var sample: ClosedRange<Double>?
+    /// Much louder than anyone else: the pendant's wearer (see `SoundTraits`).
+    public var wearer = false
 
     public init(index: Int, speechSeconds: Double, embedding: [Float]) {
         self.index = index
@@ -112,17 +120,20 @@ public struct Transcript: Sendable, Codable {
     public var speakers: [RecordingSpeaker]
     public var words: [Word]
     public var turns: [SpeakerTurn]
+    /// Levels, the wearer, and whether it is likely TV or film.
+    public var sound: SoundTraits
     public var statistics: RunStatistics
 
     public init(
         duration: Double, utterances: [Utterance], speakers: [RecordingSpeaker], words: [Word],
-        turns: [SpeakerTurn], statistics: RunStatistics
+        turns: [SpeakerTurn], sound: SoundTraits = SoundTraits(), statistics: RunStatistics
     ) {
         self.duration = duration
         self.utterances = utterances
         self.speakers = speakers
         self.words = words
         self.turns = turns
+        self.sound = sound
         self.statistics = statistics
     }
 }
