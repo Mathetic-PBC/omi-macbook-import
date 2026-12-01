@@ -189,6 +189,10 @@ final class PendantLink: NSObject {
     private let tally = CopiedTally(url: Paths.copiedToday)
     /// Services whose characteristics haven't come yet; `begin` runs once they all have.
     private var awaitingServices: Set<CBUUID> = []
+    /// When this connection's link came up, and when the phone first
+    /// listened on it: 3.0.21 throws away what it records in between.
+    private var linkUpAt: Date?
+    private var listenLogged = false
     private var begun = false
     private var autoSync = UserDefaults.standard.object(forKey: "autoSync") as? Bool ?? true
     /// "Copy now" with auto sync off: one copy, then none until asked again.
@@ -453,8 +457,31 @@ final class PendantLink: NSObject {
         characteristics = [:]
         awaitingServices = []
         begun = false
+        linkUpAt = Date()
+        listenLogged = false
+        liveLost = 0
+        liveHeard = 0
+        // Until begin() knows whether the pendant mutes itself, a mute asked
+        // for on this phone holds for anything heard early.
+        phoneMuted = wantMuted ?? false
         status("Connected")
         peripheral.discoverServices(OmiGATT.services)
+    }
+
+    /// Firmware before 3.0.24 sends everything live while connected, and
+    /// throws away what it records while connected to something that isn't
+    /// listening. So listening comes first on every connection: as soon as
+    /// the audio service is known, before the rest is discovered.
+    private func listen(on peripheral: CBPeripheral) {
+        guard !liveOn, !holding, let audio = characteristics[OmiGATT.audioData] else { return }
+        packer = LivePacker()
+        lastLiveIndex = nil
+        liveOn = true
+        peripheral.setNotifyValue(true, for: audio)
+    }
+
+    private func sinceLinkUp() -> String {
+        linkUpAt.map { "\(Int(Date().timeIntervalSince($0) * 1000)) ms" } ?? "?"
     }
 
     // MARK: One copy
@@ -467,21 +494,14 @@ final class PendantLink: NSObject {
         storageNotifying = false
         clockRead = false
         nextCheck = nil
-        packer = LivePacker()
-        lastLiveIndex = nil
-        liveLost = 0
-        liveHeard = 0
         stats.mtu = peripheral.maximumWriteValueLength(for: .withoutResponse) + 3
         stats.connectedAt = connectedAt
-        Log.write("connected: MTU \(stats.mtu ?? 0)")
+        Log.write("connected: MTU \(stats.mtu ?? 0), every service known \(sinceLinkUp()) after the link came up")
 
         // Before anything else: older firmware throws audio away while it is
         // connected to something that isn't listening. Not during a firmware
         // update, which needs the link to itself.
-        if let audio = characteristics[OmiGATT.audioData], !holding {
-            liveOn = true
-            peripheral.setNotifyValue(true, for: audio)
-        }
+        listen(on: peripheral)
         if let level = characteristics[OmiGATT.batteryLevel] {
             peripheral.setNotifyValue(true, for: level)
             peripheral.readValue(for: level)
@@ -1064,7 +1084,10 @@ extension PendantLink: CBCentralManagerDelegate {
 
 extension PendantLink: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        let services = peripheral.services ?? []
+        let first = [OmiGATT.audioService, OmiGATT.storageService, OmiGATT.timeService]
+        let services = (peripheral.services ?? []).sorted {
+            (first.firstIndex(of: $0.uuid) ?? first.count) < (first.firstIndex(of: $1.uuid) ?? first.count)
+        }
         awaitingServices = Set(services.map(\.uuid))
         for service in services {
             peripheral.discoverCharacteristics(nil, for: service)
@@ -1084,6 +1107,7 @@ extension PendantLink: CBPeripheralDelegate {
             if information.contains(characteristic.uuid) { peripheral.readValue(for: characteristic) }
         }
         awaitingServices.remove(service.uuid)
+        if service.uuid == OmiGATT.audioService { listen(on: peripheral) }
         guard awaitingServices.isEmpty, !begun else { return }
         begun = true
         begin(on: peripheral)
@@ -1100,6 +1124,10 @@ extension PendantLink: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         if let error { Log.write("notifications for \(characteristic.uuid): \(error.localizedDescription)") }
+        if characteristic.uuid == OmiGATT.audioData, characteristic.isNotifying, !listenLogged {
+            listenLogged = true
+            Log.write("listening \(sinceLinkUp()) after the link came up")
+        }
         if characteristic.uuid == OmiGATT.storageData, characteristic.isNotifying {
             storageNotifying = true
             startCopyIfReady()
