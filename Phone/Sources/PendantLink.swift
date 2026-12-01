@@ -193,6 +193,10 @@ final class PendantLink: NSObject {
     /// listened on it: 3.0.21 throws away what it records in between.
     private var linkUpAt: Date?
     private var listenLogged = false
+    /// Connects that failed since the last that worked, and when the
+    /// newest was asked for.
+    private var failedConnects = 0
+    private var connectAskedAt: Date?
     private var begun = false
     private var autoSync = UserDefaults.standard.object(forKey: "autoSync") as? Bool ?? true
     /// "Copy now" with auto sync off: one copy, then none until asked again.
@@ -446,12 +450,14 @@ final class PendantLink: NSObject {
         guard let peripheral, central.state == .poweredOn else { return }
         guard peripheral.state == .disconnected, !connecting else { return }
         connecting = true
+        connectAskedAt = Date()
         status("Out of reach")
         central.connect(peripheral, options: nil)
     }
 
     private func connected(_ peripheral: CBPeripheral) {
         connecting = false
+        failedConnects = 0
         copyDone = false
         storageNotifying = false
         characteristics = [:]
@@ -1028,14 +1034,38 @@ extension PendantLink {
 
 extension PendantLink: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        switch central.state {
-        case .poweredOn:
+        if central.state == .poweredOn {
             connecting = false
             connectOrScan()
+            return
+        }
+        Log.write("Bluetooth \(Self.describe(central.state))")
+        // Bluetooth went off or restarted: every connection is gone, with no
+        // word of it, and the pendant's handle with them. Asked to connect,
+        // a stale handle fails at once, and on 1 Dec that failure was asked
+        // again 7,800 times in a tenth of a second. A fresh one is got from
+        // its identifier when Bluetooth is back.
+        if peripheral != nil {
+            endConnection()
+            peripheral = nil
+        }
+        connecting = false
+        switch central.state {
         case .poweredOff: status("Bluetooth is off")
         case .unauthorized: status("Bluetooth isn't allowed")
         case .unsupported: status("This device has no Bluetooth LE")
         default: status("Waiting for Bluetooth")
+        }
+    }
+
+    private static func describe(_ state: CBManagerState) -> String {
+        switch state {
+        case .poweredOff: return "off"
+        case .resetting: return "restarting"
+        case .unauthorized: return "not allowed"
+        case .unsupported: return "unsupported"
+        case .poweredOn: return "on"
+        default: return "unknown"
         }
     }
 
@@ -1062,9 +1092,35 @@ extension PendantLink: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         connecting = false
-        Log.write("could not connect: \(error?.localizedDescription ?? "no reason given")")
-        // Asked again at once: iOS holds the request until the pendant is there.
-        connectNow()
+        failedConnects += 1
+        // The first, then the 2nd, 4th, 8th...: a run of them can't flood the log.
+        if failedConnects & (failedConnects - 1) == 0 {
+            Log.write("could not connect\(failedConnects > 1 ? " (\(failedConnects) times)" : ""): \(error?.localizedDescription ?? "no reason given")")
+        }
+        let quick = connectAskedAt.map { Date().timeIntervalSince($0) < 1 } ?? true
+        guard quick else {
+            // Refused after a while (the pendant went away mid-way): asked
+            // again at once, and iOS holds the request until it is back.
+            connectNow()
+            return
+        }
+        // Refused at once: the request is wrong, not the pendant away. Drop
+        // the handle, wait 1, 2, 4... up to 20 s, and start over from the
+        // identifier. The wait holds background time, so the app isn't
+        // suspended with nothing asked of iOS to wake it.
+        self.peripheral = nil
+        let wait = min(Double(1 << min(failedConnects - 1, 5)), 20)
+        var done = false
+        let retry = { [weak self] in
+            guard let self, !done else { return }
+            done = true
+            if self.peripheral == nil { self.connectOrScan() }
+        }
+        let time = BackgroundTime("reconnect") { [weak self] in self?.queue.sync { retry() } }
+        queue.asyncAfter(deadline: .now() + wait) {
+            retry()
+            time.end()
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {

@@ -1,6 +1,7 @@
 import Foundation
 import OmiImportCore
 import Security
+import UIKit
 
 enum Paths {
     /// The app's own folder. Nothing in it is an archive: recordings wait
@@ -164,4 +165,32 @@ func formatLength(_ seconds: Double) -> String {
 extension Int {
     /// 4259780 → "4,259,780".
     var grouped: String { formatted(.number.grouping(.automatic)) }
+}
+
+/// Running time asked of iOS while the app is in the background, about half
+/// a minute. iOS kills an app that holds it past its end, so when it runs
+/// out it is given back at once, after `whenOut` has had the last moment.
+/// Safe from any queue (UIApplication's calls for this are).
+final class BackgroundTime {
+    private let lock = NSLock()
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String, whenOut: (() -> Void)? = nil) {
+        // Held strongly by its own handler, so it can't be dropped unended.
+        let id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            whenOut?()
+            self.end()
+        }
+        lock.lock()
+        self.id = id
+        lock.unlock()
+    }
+
+    func end() {
+        lock.lock()
+        let ending = id
+        id = .invalid
+        lock.unlock()
+        if ending != .invalid { UIApplication.shared.endBackgroundTask(ending) }
+    }
 }

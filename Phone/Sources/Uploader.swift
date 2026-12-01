@@ -9,10 +9,13 @@ import UIKit
 /// thing. Only then is the phone's copy deleted. Anything short of that
 /// leaves the recording where it was, to be tried again.
 ///
-/// The uploads themselves are handed to iOS (a background session), which
-/// carries on with them while the app is suspended and waits out a missing
-/// connection by itself. The short requests around them are made whenever
-/// the app is awake, which with a pendant connected is every few seconds.
+/// Each part goes up straight away, while the app is awake, which with a
+/// pendant connected is every few seconds. Only a part that fails is also
+/// handed to iOS (a background session), which can carry on with it while
+/// the app is suspended. Nothing waits on that: iOS starts a transfer asked
+/// for in the background when it sees fit, and on 1 Dec one waited 2 h 10 min,
+/// past its link's 2-hour life (400), with every other recording held behind
+/// it. The next try asks for fresh links and goes straight up again.
 final class Uploader: NSObject {
     static let sessionID = "com.mathetic.OmiRelay.uploads"
 
@@ -23,7 +26,16 @@ final class Uploader: NSObject {
     private var link: PairingLink?
     private var running = false
     private var again = false
-    private var waiters: [String: CheckedContinuation<Bool, Never>] = [:]
+    /// For parts sent while the app is awake: no waiting for connectivity,
+    /// no deferring.
+    private let direct: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 120
+        configuration.allowsCellularAccess = true
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration)
+    }()
     /// What iOS wants called once it has delivered a batch of upload results.
     /// Main queue only. The session can finish delivering before the app
     /// delegate hands this over (the app's start creates the session first),
@@ -94,12 +106,11 @@ final class Uploader: NSObject {
         running = true
         lock.unlock()
         Task.detached(priority: .utility) { [self] in
-            // Encrypting and the short requests around the uploads take a few
+            // Encrypting, the uploads and the requests around them take a few
             // seconds; asked for, iOS lets them finish when the phone locks.
-            // The uploads themselves are the background session's.
-            let background = await MainActor.run { UIApplication.shared.beginBackgroundTask(withName: "send") {} }
+            let time = BackgroundTime("send")
             await pump()
-            await MainActor.run { UIApplication.shared.endBackgroundTask(background) }
+            time.end()
             if finished() { kick() }
         }
     }
@@ -181,32 +192,41 @@ final class Uploader: NSObject {
         // A part's file is deleted when its upload succeeds, so the files
         // left are the parts still to go.
         let inFlight = Set(await session.allTasks.filter { $0.state == .running }.compactMap(\.taskDescription))
-        try await withThrowingTaskGroup(of: Bool.self) { group in
+        let delivered = await withTaskGroup(of: Bool.self) { group -> Bool in
             for index in 0..<staged.parts {
                 let part = folder.appendingPathComponent("\(index)")
                 guard FileManager.default.fileExists(atPath: part.path) else { continue }
                 let name = "\(id.uuidString)/\(index)"
                 group.addTask { [self] in
-                    await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                        lock.lock()
-                        waiters[name] = continuation
-                        lock.unlock()
-                        guard !inFlight.contains(name) else { return }
-                        var request = URLRequest(url: links[index])
-                        request.httpMethod = "PUT"
-                        request.setValue("application/octet-stream", forHTTPHeaderField: "content-type")
-                        // Cellular too: overnight, away from Wi-Fi, is when it matters.
-                        request.allowsCellularAccess = true
+                    var request = URLRequest(url: links[index])
+                    request.httpMethod = "PUT"
+                    request.setValue("application/octet-stream", forHTTPHeaderField: "content-type")
+                    // Cellular too: overnight, away from Wi-Fi, is when it matters.
+                    request.allowsCellularAccess = true
+                    do {
+                        let (_, response) = try await direct.upload(for: request, fromFile: part)
+                        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        if (200..<300).contains(status) {
+                            try? FileManager.default.removeItem(at: part)
+                            // A slower copy of it handed to iOS earlier is no longer wanted.
+                            for task in await session.allTasks where task.taskDescription == name { task.cancel() }
+                            return true
+                        }
+                        Log.write("upload \(name): answered \(status)")
+                    } catch {
+                        Log.write("upload \(name): \(Self.describe(error))")
+                    }
+                    if !inFlight.contains(name) {
                         let task = session.uploadTask(with: request, fromFile: part)
                         task.taskDescription = name
                         task.resume()
                     }
+                    return false
                 }
             }
-            for try await delivered in group where !delivered {
-                throw MailboxError.unreachable("An upload didn't finish.")
-            }
+            return await group.allSatisfy { $0 }
         }
+        guard delivered else { throw MailboxError.unreachable("An upload didn't finish.") }
         try await client.sent(id: id)
         try? FileManager.default.removeItem(at: folder)
     }
@@ -216,18 +236,18 @@ extension Uploader: URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let name = task.taskDescription else { return }
         let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-        let delivered = error == nil && (200..<300).contains(status)
-        if delivered {
+        if error == nil && (200..<300).contains(status) {
             try? FileManager.default.removeItem(at: outbox.appendingPathComponent(name))
-        } else {
-            Log.write("upload \(name): \(error.map { "\(($0 as NSError).domain) \(($0 as NSError).code) \($0.localizedDescription)" } ?? "answered \(status)")")
+        } else if (error as? URLError)?.code != .cancelled {
+            Log.write("upload \(name), in the background: \(error.map(Self.describe) ?? "answered \(status)")")
         }
-        lock.lock()
-        let waiter = waiters.removeValue(forKey: name)
-        lock.unlock()
-        waiter?.resume(returning: delivered)
-        // Finished while the app wasn't waiting on it: carry on from here.
-        if waiter == nil { kick() }
+        // Delivered or not, the next step is the same: try what is left.
+        kick()
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let error = error as NSError
+        return "\(error.domain) \(error.code) \(error.localizedDescription)"
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

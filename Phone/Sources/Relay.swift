@@ -284,11 +284,11 @@ final class Relay: ObservableObject {
         lastVisit = Date()
         // A visit is a few seconds of network; asked for, iOS lets it finish
         // when the phone locks or the app goes to the background mid-way.
-        let background = UIApplication.shared.beginBackgroundTask(withName: "mailbox") {}
+        let time = BackgroundTime("mailbox")
         Task {
             defer {
                 visiting = false
-                UIApplication.shared.endBackgroundTask(background)
+                time.end()
             }
             do {
                 let visit = try await client.sync(after: notesAsOf)
