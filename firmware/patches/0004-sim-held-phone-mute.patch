@@ -1,0 +1,176 @@
+diff --git a/omi/firmware/omi/sim/power_model.py b/omi/firmware/omi/sim/power_model.py
+index 9feeb0a..dc67230 100644
+--- a/omi/firmware/omi/sim/power_model.py
++++ b/omi/firmware/omi/sim/power_model.py
+@@ -421,17 +421,24 @@ MUTE_REQUEST = re.compile(r"single tap detected|^SIM: app writes mute=(\d) \(rc=
+ 
+ 
+ def inv_mute_follows_requests(boots, outcome):
+-    """Tap-to-mute. The saved mute is the app's last delivered write, flipped
+-    once by every single tap since. Nothing else (double taps, holds, power
+-    cycles, resets, panics) may change it. Chains with injected settings faults
+-    are left to their named scenarios."""
++    """Tap-to-mute. An app write sets the mute, and a mute it sets holds until
++    the app clears it. A single tap mutes, and unmutes only a mute made by a
++    tap. Nothing else (double taps, holds, power cycles, resets, panics) may
++    change it. Chains with injected settings faults are left to their named
++    scenarios."""
+     if outcome.get("faults"):
+         return []
+     expected = 0
++    by_app = False
+     out = []
+     for boot in boots:
+         for match in MUTE_REQUEST.finditer(boot.get("log", "")):
+-            expected = expected ^ 1 if match.group(1) is None else int(match.group(1))
++            if match.group(1) is not None:
++                expected = int(match.group(1))
++                by_app = expected == 1
++            elif not (expected and by_app):
++                expected ^= 1
++                by_app = False
+         state = boot["state"]
+         if state.get("safe") or "muted" not in state or not _settings_applied(boot):
+             continue
+diff --git a/omi/firmware/omi/sim/scenarios/mute/app-mute-holds-through-taps-and-cold-boot.yaml b/omi/firmware/omi/sim/scenarios/mute/app-mute-holds-through-taps-and-cold-boot.yaml
+new file mode 100644
+index 0000000..7545bc2
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/app-mute-holds-through-taps-and-cold-boot.yaml
+@@ -0,0 +1,19 @@
++id: mute/app-mute-holds-through-taps-and-cold-boot
++summary: >
++  Tap-to-mute. An app's mute survives a cold boot still held for the app: taps
++  after the boot leave it muted, the LED stays red, and SD writes stay paused.
++tags: [fix]
++timeline:
++  - {t: 3000, app_mute: 1}
++  - {t: 6000, power: cycle}
++  - {t: 11000, tap: [120]}
++  - {t: 13000, tap: [120]}
++end: 16000
++expect:
++  boot_count: 2
++  boots:
++    - {muted: 1, should_capture: false, sd_paused: true, log: ["SIM: app writes mute=1 (rc=0)"]}
++    - {reset: power-on, muted: 1, should_capture: false, sd_paused: true,
++       log: ["Loaded muted: 1", "Tap ignored: muted from the app"],
++       not_log: ["blue=1", "(by the button)"]}
++  invariants: [mute-blocks-capture, capture-after-settings, mute-follows-requests, mute-follows-app]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-does-not-unmute-an-app-mute.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-does-not-unmute-an-app-mute.yaml
+new file mode 100644
+index 0000000..a3b9000
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-does-not-unmute-an-app-mute.yaml
+@@ -0,0 +1,18 @@
++id: mute/tap-does-not-unmute-an-app-mute
++summary: >
++  Tap-to-mute. A mute written by the app holds until the app clears it: a tap
++  on the pendant leaves it muted and buzzes long, and the app's unmute then
++  clears it.
++tags: [fix]
++timeline:
++  - {t: 3000, app_mute: 1}
++  - {t: 6000, tap: [120]}
++  - {t: 9000, app_mute: 0}
++end: 12000
++expect:
++  boots:
++    - {muted: 0, should_capture: true, sd_paused: false,
++       log: ["SIM: app writes mute=1 (rc=0)", "Tap ignored: muted from the app", "SIM: haptic #2 300 ms",
++             "SIM: app writes mute=0 (rc=0)"],
++       not_log: ["Saved muted: 0 (by the button)"]}
++  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-cold-boot-and-next-tap-unmutes.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-cold-boot-and-next-tap-unmutes.yaml
+new file mode 100644
+index 0000000..9ecc17d
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-survives-cold-boot-and-next-tap-unmutes.yaml
+@@ -0,0 +1,17 @@
++id: mute/tap-mute-survives-cold-boot-and-next-tap-unmutes
++summary: >
++  Tap-to-mute. A mute made with the button is saved as the button's: after a
++  cold boot it is still muted, and one tap unmutes it.
++tags: [fix]
++timeline:
++  - {t: 3000, tap: [120]}
++  - {t: 6000, power: cycle}
++  - {t: 11000, tap: [120]}
++end: 14000
++expect:
++  boot_count: 2
++  boots:
++    - {muted: 1, should_capture: false, sd_paused: true, log: ["Saved muted: 1 (by the button)"]}
++    - {reset: power-on, muted: 0, should_capture: true, sd_paused: false,
++       log: ["Loaded muted: 1 (by the button)", "Capture mute cleared"]}
++  invariants: [mute-blocks-capture, capture-after-settings, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-mute-then-app-mute-is-held.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-mute-then-app-mute-is-held.yaml
+new file mode 100644
+index 0000000..9671980
+--- /dev/null
++++ b/omi/firmware/omi/sim/scenarios/mute/tap-mute-then-app-mute-is-held.yaml
+@@ -0,0 +1,15 @@
++id: mute/tap-mute-then-app-mute-is-held
++summary: >
++  Tap-to-mute. A mute made with the button, then written again by the app,
++  becomes the app's: the next tap leaves it muted.
++tags: [fix]
++timeline:
++  - {t: 3000, tap: [120]}
++  - {t: 6000, app_mute: 1}
++  - {t: 9000, tap: [120]}
++end: 12000
++expect:
++  boots:
++    - {muted: 1, should_capture: false, sd_paused: true,
++       log: ["Saved muted: 1 (by the button)", "SIM: app writes mute=1 (rc=0)", "Tap ignored: muted from the app"]}
++  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml b/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml
+deleted file mode 100644
+index 4730eac..0000000
+--- a/omi/firmware/omi/sim/scenarios/mute/tap-unmutes-an-app-mute.yaml
++++ /dev/null
+@@ -1,14 +0,0 @@
+-id: mute/tap-unmutes-an-app-mute
+-summary: >
+-  Tap-to-mute. The button and the app drive one mute: a mute written by the
+-  app is cleared by a tap on the pendant.
+-tags: [fix]
+-timeline:
+-  - {t: 3000, app_mute: 1}
+-  - {t: 6000, tap: [120]}
+-end: 10000
+-expect:
+-  boots:
+-    - {muted: 0, should_capture: true, sd_paused: false,
+-       log: ["SIM: app writes mute=1 (rc=0)", "Capture mute cleared", "SIM: haptic #2 100 ms"]}
+-  invariants: [mute-blocks-capture, mute-follows-requests]
+diff --git a/omi/firmware/omi/sim/test_power_model.py b/omi/firmware/omi/sim/test_power_model.py
+index 5c51a0b..b33ac9d 100644
+--- a/omi/firmware/omi/sim/test_power_model.py
++++ b/omi/firmware/omi/sim/test_power_model.py
+@@ -165,14 +165,20 @@ class OracleTests(unittest.TestCase):
+         self.assertEqual(len(pm.inv_mute_blocks_capture([late], {})), 1)
+ 
+     def test_mute_follows_requests(self):
++        # A tap mutes; the app's mute then holds through a tap.
+         log = ("Settings initialized. muted=0\n<inf> button: single tap detected\n"
+                "SIM: app writes mute=1 (rc=0)\n<inf> button: single tap detected\n")
+-        boot = {"index": 0, "exit": "stop", "log": log, "state": {"safe": False, "muted": 0}}
+-        wrong = dict(boot, state={"safe": False, "muted": 1})
+-        later = {"index": 1, "exit": "stop", "log": "Settings initialized. muted=0", "state": {"safe": False, "muted": 1}}
++        boot = {"index": 0, "exit": "stop", "log": log, "state": {"safe": False, "muted": 1}}
++        wrong = dict(boot, state={"safe": False, "muted": 0})
++        later = {"index": 1, "exit": "stop", "log": "Settings initialized. muted=1", "state": {"safe": False, "muted": 0}}
+         self.assertEqual(pm.inv_mute_follows_requests([boot], {}), [])
+         self.assertEqual(len(pm.inv_mute_follows_requests([wrong], {})), 1)
+-        self.assertEqual(len(pm.inv_mute_follows_requests([boot, later], {})), 1)  # a reboot must not mute
++        self.assertEqual(len(pm.inv_mute_follows_requests([boot, later], {})), 1)  # a reboot must not unmute
++        # A tap's own mute is cleared by the next tap.
++        taps = ("Settings initialized. muted=0\n<inf> button: single tap detected\n"
++                "<inf> button: single tap detected\n")
++        self.assertEqual(pm.inv_mute_follows_requests(
++            [{"index": 0, "exit": "stop", "log": taps, "state": {"safe": False, "muted": 0}}], {}), [])
+         self.assertEqual(pm.inv_mute_follows_requests([wrong], {"faults": [{"op": "settings_save"}]}), [])
+ 
+     def test_capture_after_settings(self):
