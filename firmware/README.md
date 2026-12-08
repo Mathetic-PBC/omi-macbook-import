@@ -7,9 +7,11 @@ A small change to the Omi CV1 pendant firmware, and a way to build and install i
 ## What it changes
 
 - One short tap on the button mutes the pendant. One more tap unmutes it. This works with no phone connected.
-- The light shows it. Blue means recording. Red means muted.
+- A mute set from the phone (or the Mac) is held for the phone: a tap does not unmute it. The tap gets a long buzz and the light stays red. Only an unmute from the phone clears it. (A tap's own mute can also be cleared from the phone.)
+- The light shows it. Blue means not muted. Red means muted. Green means charging.
 - The pendant buzzes on each tap. A long buzz (0.3 s) means muted. A short buzz (0.1 s) means recording.
-- Mute is saved on the pendant. It stays muted after a restart, a power-off or a flat battery.
+- Mute is saved on the pendant, with who set it. It stays muted after a restart, a power-off or a flat battery, and a phone's mute is still the phone's after a restart.
+- Range: the link is tuned to reach farther and to survive a body blocking the signal for a few seconds. See "Range".
 
 Muted means the pendant sends no audio and stores no audio. The microphone chip stays powered, as in upstream's own mute.
 
@@ -37,6 +39,23 @@ Blue only tells you the pendant is not muted. It does not tell you that storage 
 
 Battery: upstream already keeps one light on all the time, at the brightness set from the phone (default 50 %). This firmware lights the same lights for the same time, so the cost is the same. Brightness 0 turns the light off; then only the buzz tells you the state.
 
+## Range
+
+Before this change the phone lost the pendant at about a metre when it was worn. The phone's log showed the link dropping at a signal of -80 to -97 dBm, and each drop cost about 12 seconds to reconnect in the background. Two changes do the work, both in the main chip's firmware:
+
+| | Upstream | This firmware | Why |
+|---|---|---|---|
+| Connection timing asked of the phone | 7.5 to 15 ms, link given up after 4 s of silence | 15 ms, given up after 6 s | iPhones refuse an interval below 15 ms (Apple's accessory rules), and then keep their own, much shorter, give-up time. 6 s is the longest they accept. A body blocking the signal for a moment no longer drops the link. |
+| Radio mode | 2M | 1M | 1M hears about 3 dB weaker signals. iPhones have no long-range mode. |
+| Transmit power | +3 dBm | +3 dBm (checked at start-up) | Already the chip's maximum: the board's Bluetooth-chip settings have asked for it since May 2025. This firmware asks again and logs what the chip reports, so the log shows the real power. |
+| Phone asks for 2M | Accepted | Answered with 1M | The pendant's default is set to 1M at start-up. |
+
+The Bluetooth chip's own firmware (the network core) is not part of the update file, so the radio mode is set at run time with a Bluetooth command, not in its configuration.
+
+What it costs: the radio wakes every 15 ms while connected, so some battery. Copying a backlog runs on the slower radio mode, so it may take longer. Live audio needs a small part of what 1M carries.
+
+What it cannot do: a body between pendant and phone costs far more than the 3 dB the radio mode gains. These changes widen the margin and ride out short blocks. They do not make the signal pass through you. Whether the link now holds at 3 m is not known until it is worn: compare the phone log's drops per day and the signal at each drop with Dec 4 (107 background reconnects).
+
 ## Base version
 
 The patch is applied to upstream commit `1b1cfbf8254e683629575f50a6538696dade0bf0` of [BasedHardware/omi](https://github.com/BasedHardware/omi).
@@ -51,6 +70,8 @@ To build from a different upstream commit (for example the exact release, `2fd0a
 
 - `patches/0001-tap-to-mute.patch`: the firmware change. Three files.
 - `patches/0002-sim-tap-to-mute.patch`: changes to upstream's simulator and its test cases only. Not part of the firmware.
+- `patches/0003-range-and-held-phone-mute.patch`: a phone's mute is held until the phone clears it, and the range changes. Six files.
+- `patches/0004-sim-held-phone-mute.patch`: the simulator's mute model and cases for 0003. Not part of the firmware.
 - `build.sh`: fetches the pinned upstream commit, applies the patches, builds, packages.
 - `../.github/workflows/firmware.yml`: runs `build.sh` on GitHub.
 
@@ -81,7 +102,7 @@ Steps:
 5. Tap **Start**. If it asks how, pick **Confirm only**. If it shows a switch called "Erase application settings", turn it off.
 6. Wait for the upload to finish. It takes a few minutes. Keep the phone next to the pendant.
 7. The pendant restarts by itself. Give it one minute.
-8. Tap the button once. A long buzz and a red light mean the new firmware is running. Tap again for blue.
+8. Tap the button once. A long buzz and a red light mean the new firmware is running. Tap again for blue. (If the phone has the pendant muted, unmute it there first: a phone's mute does not answer taps.)
 
 If the tap does nothing after the restart, the pendant kept its old firmware. See the next section.
 

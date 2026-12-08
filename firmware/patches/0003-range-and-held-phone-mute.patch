@@ -1,0 +1,366 @@
+diff --git a/omi/firmware/omi/omi.conf b/omi/firmware/omi/omi.conf
+index 8319320..35cc2c3 100644
+--- a/omi/firmware/omi/omi.conf
++++ b/omi/firmware/omi/omi.conf
+@@ -146,7 +146,8 @@ CONFIG_BT_ATT_TX_COUNT=20
+ CONFIG_BT_USER_DATA_LEN_UPDATE=y
+ CONFIG_BT_USER_PHY_UPDATE=y
+ CONFIG_BT_AUTO_DATA_LEN_UPDATE=y
+-CONFIG_BT_AUTO_PHY_UPDATE=y
++# Local change: stay on the 1M PHY for range (see transport.c update_phy).
++CONFIG_BT_AUTO_PHY_UPDATE=n
+ CONFIG_BT_GATT_AUTO_UPDATE_MTU=y
+ 
+ CONFIG_BT_GATT_CLIENT=y
+@@ -155,12 +156,14 @@ CONFIG_BT_GATT_CLIENT=y
+ CONFIG_BT_GAP_AUTO_UPDATE_CONN_PARAMS=y
+ 
+ # Set preferred connection parameters
+-# 7.5ms
+-CONFIG_BT_PERIPHERAL_PREF_MIN_INT=6
+-# 15ms (was 30ms — tighter interval = more events/sec = higher throughput)
++# Local change: 15 ms, the shortest interval iPhones accept (Apple Accessory
++# Design Guidelines: Interval Min >= 15 ms, a multiple of 15 ms, and Min + 15 ms
++# <= Max unless both are 15 ms). The 7.5-15 ms request was refused, which left
++# the link on iOS's own short supervision timeout.
++CONFIG_BT_PERIPHERAL_PREF_MIN_INT=12
+ CONFIG_BT_PERIPHERAL_PREF_MAX_INT=12
+ CONFIG_BT_PERIPHERAL_PREF_LATENCY=0
+-# 6 seconds
++# 6 seconds: the longest iPhones accept; rides out a body blocking the signal
+ CONFIG_BT_PERIPHERAL_PREF_TIMEOUT=600
+ 
+ CONFIG_FPU=y
+diff --git a/omi/firmware/omi/src/lib/core/button.c b/omi/firmware/omi/src/lib/core/button.c
+index e613455..8b32aae 100644
+--- a/omi/firmware/omi/src/lib/core/button.c
++++ b/omi/firmware/omi/src/lib/core/button.c
+@@ -165,19 +165,21 @@ static bool btn_is_pressed;
+ 
+ static u_int8_t btn_last_event = BUTTON_EVENT_NONE;
+ 
+-/* Tap-to-mute (local change, not upstream). A single tap toggles the capture
+- * mute owned by capture_mute.c: the same persistent flag the app writes over
+- * 19B10015, so the button and a phone cannot disagree, and it works with no
+- * phone connected. 3.0.24 dropped 3.0.23's offline double-tap toggle because
++/* Tap-to-mute (local change, not upstream). A single tap mutes, and a second
++ * tap unmutes a mute made with the button. A mute set from the app holds until
++ * the app clears it: a tap leaves it alone. Same persistent flag the app writes
++ * over 19B10015, so the button and a phone cannot disagree, and it works with
++ * no phone connected. 3.0.24 dropped 3.0.23's offline double-tap toggle because
+  * it gave no feedback; this one buzzes and the main loop redraws the LED at
+  * once (red = muted, blue = capturing). The buzz reports the state actually
+- * reached: an unmute that cannot be saved stays muted and buzzes long. */
++ * reached: still muted (an app's mute, or an unmute that cannot be saved)
++ * buzzes long. */
+ static void toggle_capture_mute(void)
+ {
+     if (is_off) {
+         return; // powering off: leave the stored mute alone
+     }
+-    (void) capture_mute_set(!capture_mute_is_set());
++    (void) capture_mute_tap();
+ #ifdef CONFIG_OMI_ENABLE_HAPTIC
+     play_haptic_milli(capture_mute_is_set() ? MUTE_HAPTIC_MS : UNMUTE_HAPTIC_MS);
+ #endif
+diff --git a/omi/firmware/omi/src/lib/core/capture_mute.c b/omi/firmware/omi/src/lib/core/capture_mute.c
+index d3b8b88..ec04d60 100644
+--- a/omi/firmware/omi/src/lib/core/capture_mute.c
++++ b/omi/firmware/omi/src/lib/core/capture_mute.c
+@@ -1,5 +1,7 @@
+ #include "capture_mute.h"
+ 
++#include <errno.h>
++
+ #include <zephyr/logging/log.h>
+ 
+ #include "settings.h"
+@@ -28,6 +30,27 @@ int capture_mute_set(bool muted)
+     return err;
+ }
+ 
++int capture_mute_tap(void)
++{
++    bool muted;
++    if (!capture_mute_is_set()) {
++        muted = true;
++    } else if (app_settings_get_muted_by_button()) {
++        muted = false;
++    } else {
++        LOG_INF("Tap ignored: muted from the app, which alone unmutes");
++        return -EPERM;
++    }
++    int err = app_settings_save_muted_by_button(muted ? 1U : 0U);
++    if (err) {
++        LOG_ERR("Failed to persist mute=%u (err %d)", muted ? 1U : 0U, err);
++    } else {
++        LOG_INF("Capture mute %s", muted ? "set" : "cleared");
++    }
++    capture_mute_apply_runtime();
++    return err;
++}
++
+ bool capture_mute_is_set(void)
+ {
+     return app_settings_get_muted() != 0;
+diff --git a/omi/firmware/omi/src/lib/core/capture_mute.h b/omi/firmware/omi/src/lib/core/capture_mute.h
+index 35121ee..4585195 100644
+--- a/omi/firmware/omi/src/lib/core/capture_mute.h
++++ b/omi/firmware/omi/src/lib/core/capture_mute.h
+@@ -12,9 +12,18 @@
+  * fails, leaves capture off (3.0.24).
+  */
+ 
+-/** Persist mute and apply runtime side effects (SD write pause). */
++/** Persist mute and apply runtime side effects (SD write pause). This is the
++ * app's mute (19B10015 and the power-control pause): it holds until the app
++ * clears it. */
+ int capture_mute_set(bool muted);
+ 
++/**
++ * The pendant's button (local change). Mutes when capturing; unmutes only a
++ * mute made with the button. A mute set by the app is left alone and
++ * -EPERM returned: only the app clears it.
++ */
++int capture_mute_tap(void);
++
+ /** True when the persisted mute flag is set. */
+ bool capture_mute_is_set(void);
+ 
+diff --git a/omi/firmware/omi/src/lib/core/settings.h b/omi/firmware/omi/src/lib/core/settings.h
+index c6b0767..8b899e0 100644
+--- a/omi/firmware/omi/src/lib/core/settings.h
++++ b/omi/firmware/omi/src/lib/core/settings.h
+@@ -110,6 +110,18 @@ int app_settings_save_muted(uint8_t muted);
+  */
+ uint8_t app_settings_get_muted(void);
+ 
++/**
++ * @brief Persist a mute or unmute made with the pendant's button (local change).
++ *
++ * Same flag as app_settings_save_muted(), stored as "muted by the button", so a
++ * later tap may clear it. A mute saved by app_settings_save_muted() is held for
++ * the app.
++ */
++int app_settings_save_muted_by_button(uint8_t muted);
++
++/** True while muted by the button rather than by the app (local change). */
++bool app_settings_get_muted_by_button(void);
++
+ #define MAX_DEVICE_NAME_PAYLOAD_LEN 25
+ #define MAX_DEVICE_NAME_LEN (MAX_DEVICE_NAME_PAYLOAD_LEN + 1) /* 26 bytes including null-terminator */
+ 
+diff --git a/omi/firmware/omi/src/lib/core/transport.c b/omi/firmware/omi/src/lib/core/transport.c
+index 40db739..82640f9 100644
+--- a/omi/firmware/omi/src/lib/core/transport.c
++++ b/omi/firmware/omi/src/lib/core/transport.c
+@@ -8,6 +8,7 @@
+ #include <zephyr/bluetooth/bluetooth.h>
+ #include <zephyr/bluetooth/gatt.h>
+ #include <zephyr/bluetooth/hci.h>
++#include <zephyr/bluetooth/hci_vs.h>
+ #include <zephyr/bluetooth/l2cap.h>
+ #include <zephyr/bluetooth/services/bas.h>
+ #include <zephyr/bluetooth/uuid.h>
+@@ -152,6 +153,8 @@ static void update_phy(struct bt_conn *conn);
+ static void update_data_length(struct bt_conn *conn);
+ static void update_mtu(struct bt_conn *conn);
+ static void update_conn_params(struct bt_conn *conn);
++static void prefer_1m_phy(void);
++static void raise_tx_power(uint8_t handle_type, uint16_t handle);
+ static void schedule_mtu_recheck(void);
+ static void mtu_recheck_work_handler(struct k_work *work);
+ static void adv_name_update_work_handler(struct k_work *work);
+@@ -1115,6 +1118,12 @@ static void _transport_connected(struct bt_conn *conn, uint8_t err)
+     // Initiate PHY, Data Length, and MTU updates
+     update_phy(current_connection);
+ 
++    /* Local change: the most the radio can send on this link, for range. */
++    uint16_t conn_handle;
++    if (bt_hci_get_conn_handle(current_connection, &conn_handle) == 0) {
++        raise_tx_power(BT_HCI_VS_LL_HANDLE_TYPE_CONN, conn_handle);
++    }
++
+     // Add a delay before data length and MTU updates as per Nordic example
+     k_sleep(K_MSEC(1000));
+     update_data_length(current_connection);
+@@ -1275,14 +1284,17 @@ static struct bt_conn_cb _callback_references = {
+ static void update_conn_params(struct bt_conn *conn)
+ {
+     int err = 0;
++    /* Local change: 15 ms and a 6 s supervision timeout, which iPhones accept
++     * (see omi.conf). 7.5-15 ms with 4 s was refused by iOS, and the link then
++     * dropped whenever a body blocked the signal for a moment. */
+     const struct bt_le_conn_param preferred_param = {
+-        .interval_min = 6,
++        .interval_min = 12,
+         .interval_max = 12,
+         .latency = 0,
+-        .timeout = 400,
++        .timeout = 600,
+     };
+ 
+-    LOG_INF("Requesting conn params update (7.5-15ms, latency 0)...");
++    LOG_INF("Requesting conn params update (15ms, latency 0, timeout 6s)...");
+     for (int attempt = 1; attempt <= CONN_PARAM_RETRY_COUNT; attempt++) {
+         err = bt_conn_le_param_update(conn, &preferred_param);
+         if (!err) {
+@@ -1301,11 +1313,13 @@ static void update_conn_params(struct bt_conn *conn)
+ static void update_phy(struct bt_conn *conn)
+ {
+     int err = 0;
+-    // Prefer 2M PHY for higher throughput
++    /* Local change: prefer the 1M PHY for range. It hears about 3 dB weaker
++     * signals than 2M; at 15 ms it still moves several times real-time audio.
++     * iPhones don't do the coded (long-range) PHY. */
+     const struct bt_conn_le_phy_param preferred_phy = {
+         .options = BT_CONN_LE_PHY_OPT_NONE,
+-        .pref_rx_phy = BT_GAP_LE_PHY_2M,
+-        .pref_tx_phy = BT_GAP_LE_PHY_2M,
++        .pref_rx_phy = BT_GAP_LE_PHY_1M,
++        .pref_tx_phy = BT_GAP_LE_PHY_1M,
+     };
+ 
+     LOG_INF("Requesting PHY update...");
+@@ -1327,6 +1341,56 @@ static void update_phy(struct bt_conn *conn)
+     LOG_ERR("bt_conn_le_phy_update() failed after %d retries (last err %d)", PHY_UPDATE_RETRY_COUNT, err);
+ }
+ 
++/* Local change. A phone may start a switch to 2M itself; the controller then
++ * answers with the host's default preference, which bt_enable() set to every
++ * PHY it supports. Only the main core's image is updated over the air, not the
++ * network core's configuration, so 1M is asked for here, at run time. */
++static void prefer_1m_phy(void)
++{
++    struct net_buf *buf = bt_hci_cmd_create(BT_HCI_OP_LE_SET_DEFAULT_PHY, sizeof(struct bt_hci_cp_le_set_default_phy));
++    if (!buf) {
++        LOG_WRN("Default PHY: no command buffer");
++        return;
++    }
++    struct bt_hci_cp_le_set_default_phy *cp = net_buf_add(buf, sizeof(*cp));
++    cp->all_phys = 0;
++    cp->tx_phys = BT_HCI_LE_PHY_PREFER_1M;
++    cp->rx_phys = BT_HCI_LE_PHY_PREFER_1M;
++    int err = bt_hci_cmd_send_sync(BT_HCI_OP_LE_SET_DEFAULT_PHY, buf, NULL);
++    if (err) {
++        LOG_WRN("Default PHY 1M failed (err %d)", err);
++    } else {
++        LOG_INF("Default PHY: 1M only");
++    }
++}
++
++/* Local change. Asks the controller for +3 dBm, the nRF5340's most; it keeps
++ * the nearest level it supports and says which. A controller without the
++ * Zephyr vendor command refuses, and the power stays as it was. */
++#define TX_POWER_WANTED_DBM 3
++static void raise_tx_power(uint8_t handle_type, uint16_t handle)
++{
++    struct net_buf *rsp = NULL;
++    struct net_buf *buf = bt_hci_cmd_create(BT_HCI_OP_VS_WRITE_TX_POWER_LEVEL,
++                                            sizeof(struct bt_hci_cp_vs_write_tx_power_level));
++    if (!buf) {
++        LOG_WRN("TX power: no command buffer");
++        return;
++    }
++    struct bt_hci_cp_vs_write_tx_power_level *cp = net_buf_add(buf, sizeof(*cp));
++    cp->handle_type = handle_type;
++    cp->handle = sys_cpu_to_le16(handle);
++    cp->tx_power_level = TX_POWER_WANTED_DBM;
++    int err = bt_hci_cmd_send_sync(BT_HCI_OP_VS_WRITE_TX_POWER_LEVEL, buf, &rsp);
++    if (err) {
++        LOG_WRN("TX power %s: not changed (err %d)", handle_type == BT_HCI_VS_LL_HANDLE_TYPE_CONN ? "conn" : "adv", err);
++        return;
++    }
++    struct bt_hci_rp_vs_write_tx_power_level *rp = (void *) rsp->data;
++    LOG_INF("TX power %s: %d dBm", handle_type == BT_HCI_VS_LL_HANDLE_TYPE_CONN ? "conn" : "adv", rp->selected_tx_power);
++    net_buf_unref(rsp);
++}
++
+ static void update_data_length(struct bt_conn *conn)
+ {
+     int err;
+@@ -1981,6 +2045,10 @@ int transport_start()
+ 
+     LOG_INF("Transport bluetooth initialized");
+ 
++    /* Local change: 1M only, and the strongest advertising, for range. */
++    prefer_1m_phy();
++    raise_tx_power(BT_HCI_VS_LL_HANDLE_TYPE_ADV, 0);
++
+     err = ensure_local_ble_identity();
+     if (err) {
+         LOG_WRN("Continuing without confirmed BLE identity (err %d)", err);
+diff --git a/omi/firmware/omi/src/settings.c b/omi/firmware/omi/src/settings.c
+index 55c70d5..fabd9a1 100644
+--- a/omi/firmware/omi/src/settings.c
++++ b/omi/firmware/omi/src/settings.c
+@@ -20,6 +20,12 @@ LOG_MODULE_REGISTER(app_settings, CONFIG_LOG_DEFAULT_LEVEL);
+ static uint8_t dim_light_ratio = DEFAULT_DIM_LIGHT_RATIO;
+ static uint8_t mic_gain = DEFAULT_MIC_GAIN;
+ static uint8_t muted = DEFAULT_MUTED;
++/* Local change: who muted. The stored byte is 0 (capturing), 1 (muted, held
++ * for the app: what the app writes, and what every earlier firmware stored)
++ * or 2 (muted with the pendant's button). Official firmware reads any nonzero
++ * byte as muted, so going back keeps the mute. */
++#define MUTED_BY_BUTTON 2U
++static bool muted_by_button;
+ static bool muted_loaded;
+ static struct rtc_time rtc_timestamp = {0};
+ static uint64_t rtc_epoch = 0;
+@@ -72,8 +78,9 @@ static int settings_set(const char *name, size_t len, settings_read_cb read_cb,
+         }
+         rc = read_cb(cb_arg, &muted, sizeof(muted));
+         if (rc == sizeof(muted)) {
++            muted_by_button = muted == MUTED_BY_BUTTON;
+             muted = muted ? 1U : 0U;
+-            LOG_INF("Loaded muted: %u", muted);
++            LOG_INF("Loaded muted: %u%s", muted, muted_by_button ? " (by the button)" : "");
+             return 0;
+         }
+         muted = 1U;
+@@ -321,24 +328,42 @@ uint8_t app_settings_get_mic_gain(void)
+     return mic_gain;
+ }
+ 
+-int app_settings_save_muted(uint8_t new_muted)
++static int save_muted(uint8_t new_muted, bool by_button)
+ {
+     const uint8_t requested = new_muted ? 1U : 0U;
++    const uint8_t stored = requested ? (by_button ? MUTED_BY_BUTTON : 1U) : 0U;
+     if (requested) {
+         /* A mute takes effect even if it cannot be persisted (3.0.24); the
+          * caller still reports the error. A failed unmute stays muted. */
+         muted = 1U;
++        muted_by_button = by_button;
+     }
+-    int err = settings_save_one("omi/muted", &requested, sizeof(requested));
++    int err = settings_save_one("omi/muted", &stored, sizeof(stored));
+     if (err) {
+         LOG_ERR("Failed to save muted (err %d)", err);
+     } else {
+         muted = requested;
+-        LOG_INF("Saved muted: %u", muted);
++        muted_by_button = requested && by_button;
++        LOG_INF("Saved muted: %u%s", muted, muted_by_button ? " (by the button)" : "");
+     }
+     return err;
+ }
+ 
++int app_settings_save_muted(uint8_t new_muted)
++{
++    return save_muted(new_muted, false);
++}
++
++int app_settings_save_muted_by_button(uint8_t new_muted)
++{
++    return save_muted(new_muted, true);
++}
++
++bool app_settings_get_muted_by_button(void)
++{
++    return muted && muted_by_button;
++}
++
+ uint8_t app_settings_get_muted(void)
+ {
+     return muted;
