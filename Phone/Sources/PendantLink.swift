@@ -174,6 +174,12 @@ final class PendantLink: NSObject {
     private var tapMutes = UserDefaults.standard.object(forKey: "tapMutes") as? Bool ?? true
     /// Muted here, on the phone, for firmware that can't mute itself.
     private var phoneMuted = false
+    /// The mute was asked for on the phone or the Mac, not by a tap: only
+    /// they unmute it. A mute made by a tap, the next tap undoes. Unknown
+    /// counts as theirs, so a doubt leaves the pendant muted.
+    private var mutedHere = UserDefaults.standard.object(forKey: "mutedHere") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(mutedHere, forKey: "mutedHere") }
+    }
     private var lastSettingsRead = Date.distantPast
     /// A tap came in and the mute is being read to see who should act on it;
     /// `tapWaiting` is what the mute was before.
@@ -279,6 +285,7 @@ final class PendantLink: NSObject {
     func setMuted(_ muted: Bool) {
         queue.async {
             self.wantMuted = muted
+            self.mutedHere = muted
             self.mute(muted, buzz: false)
         }
     }
@@ -350,7 +357,7 @@ final class PendantLink: NSObject {
             awaitingTap = true
             peripheral.readValue(for: characteristic)
         } else if tapMutes, let muted = settings.muted {
-            mute(!muted, buzz: true)
+            tapped(muted, buzzIfHeld: true)
         }
     }
 
@@ -358,10 +365,27 @@ final class PendantLink: NSObject {
     private func afterTap(_ muted: Bool) {
         awaitingTap = false
         if let before = tapWaiting, before != muted {
+            if muted { mutedHere = false }
             Log.write(muted ? "muted on the pendant" : "unmuted on the pendant")
         } else if tapMutes {
-            mute(!muted, buzz: true)
+            // This repo's firmware refuses (and buzzes) a tap on a mute made
+            // here, so it arrives unchanged; stock firmware leaves every tap
+            // to the phone.
+            tapped(muted, buzzIfHeld: false)
         }
+    }
+
+    /// A tap the phone acts on: mutes, or undoes a tap's own mute. A mute
+    /// asked for on the phone or the Mac stays until it is undone there.
+    private func tapped(_ muted: Bool, buzzIfHeld: Bool) {
+        if muted, mutedHere {
+            Log.write("tap: muted from the phone, which alone unmutes")
+            // A long buzz, as for muted.
+            if buzzIfHeld { write(2, to: OmiGATT.haptic) { _ in } }
+            return
+        }
+        mutedHere = false
+        mute(!muted, buzz: true)
     }
 
     private func readSettings() {
@@ -1071,10 +1095,25 @@ extension PendantLink: CBCentralManagerDelegate {
 
     /// iOS started the app again for the pendant: here is the connection it kept.
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
-        guard let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first else { return }
-        Log.write("started again by iOS for \(restored.name ?? "the pendant")")
+        // Why iOS woke the app, said every time: with nothing restored the
+        // relaunch used to leave no trace in the log.
+        let restoredList = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
+        let states = restoredList.map { "\($0.name ?? "a pendant") \(Self.describe($0.state))" }
+        let scanning = dict[CBCentralManagerRestoredStateScanServicesKey] != nil
+        Log.write("started again by iOS: \(states.isEmpty ? "no pendant" : states.joined(separator: ", "))\(scanning ? ", was scanning" : "")")
+        guard let restored = restoredList.first else { return }
         peripheral = restored
         restored.delegate = self
+    }
+
+    private static func describe(_ state: CBPeripheralState) -> String {
+        switch state {
+        case .connected: return "connected"
+        case .connecting: return "connecting"
+        case .disconnecting: return "disconnecting"
+        case .disconnected: return "disconnected"
+        @unknown default: return "state \(state.rawValue)"
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
@@ -1256,6 +1295,8 @@ extension PendantLink: CBPeripheralDelegate {
                 }
             }
             // Otherwise what the pendant says holds, a tap on it included.
+            // Muted by itself (a tap while away): the next tap may undo it.
+            if muted, pendantMutedSeen == false { mutedHere = false }
             settings.muted = muted
             pendantMutedSeen = muted
             wantMuted = muted

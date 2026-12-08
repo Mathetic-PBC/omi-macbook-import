@@ -16,9 +16,10 @@ XCODEBUILD := xcodebuild -project OmiImport.xcodeproj -scheme OmiImport -derived
 	CODE_SIGN_IDENTITY="$(IDENTITY)" -quiet
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-# The phone app is signed by Xcode for a team: the one the signing
-# certificate on this machine belongs to, unless TEAM says another.
-TEAM ?= $(shell security find-certificate -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject -nameopt multiline 2>/dev/null | awk -F'= ' '/organizationalUnitName/ {print $$2; exit}')
+# The phone app is signed by Xcode for Mathetic, PBC's paid Apple developer
+# team (its account signed in to Xcode), whose development profiles last a
+# year. A free personal team's last 7 days.
+TEAM ?= PXTW9U7WV9
 PHONE := xcodebuild -project OmiImport.xcodeproj -scheme OmiRelay -derivedDataPath $(BUILD) -quiet
 PHONE_APP := $(BUILD)/Build/Products/Release-iphoneos/OmiRelay.app
 ARCHIVE := $(BUILD)/OmiRelay.xcarchive
@@ -55,9 +56,11 @@ phone: project
 
 # Onto an iPhone that is plugged in or on this network. DEVICE is its name or
 # identifier, from `xcrun devicectl list devices`. The first signed build
-# registers the app's identifier with the Apple developer team.
+# registers the app's identifier with the Apple developer team, and building
+# for the phone itself registers the phone, which a paid team's profile needs.
+PHONE_UDID = $(shell xcrun devicectl device info details --device "$(DEVICE)" 2>/dev/null | awk 'tolower($$0) ~ / udid:/ {print $$3; exit}')
 phone-install: project
-	$(PHONE) -configuration Release -destination 'generic/platform=iOS' DEVELOPMENT_TEAM=$(TEAM) -allowProvisioningUpdates build
+	$(PHONE) -configuration Release -destination 'platform=iOS,id=$(PHONE_UDID)' DEVELOPMENT_TEAM=$(TEAM) -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
 	xcrun devicectl device install app --device "$(DEVICE)" "$(PHONE_APP)"
 
 # Archives the phone app and uploads it to App Store Connect for TestFlight.
