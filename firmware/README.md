@@ -142,11 +142,12 @@ Checked by building and by reading the code:
 - The build is the same as upstream's. Run on upstream's unchanged 3.0.24 source (workflow run by hand, `patches` unticked), it produced upstream's released 3.0.24 image byte for byte, apart from the signature, which is random each time.
 - The built file is signed with the key that CV1 bootloaders accept, and it has the same layout as upstream's 3.0.24 file. The build fails if the signature does not check.
 
-Checked in upstream's simulator. It runs the real button, settings, mute and main-loop code on a PC. The radio, light, motor and storage card are stand-ins.
+Checked in upstream's simulator. It runs the real button, settings, mute and main-loop code on a PC. The radio, light, motor and storage card are stand-ins, so the range changes are checked only by building: the built main image asks for 15 ms, 6 s and the 1M PHY.
 
-- Upstream's 50 cases pass. Two of them were edited: the single-tap case now expects the mute, and one case with taps in it now checks the mute against taps as well as app writes.
-- 15 new cases pass: tap mutes, second tap unmutes, the long and short buzz, mute survives a cold start and a power-off, the press that wakes the pendant does not unmute it, the app and the button change the same mute, a failed save stays muted, a press between 0.3 and 3 seconds does nothing, and every row of the light table.
-- 40 runs of random button presses, charger changes, power cuts, resets and crashes pass. After every start the saved mute matched the taps and app writes so far. Runs with an injected settings fault skip that one check. No run was reset by the watchdog.
+- All 68 cases pass (GitHub Actions, 2026-12-08): upstream's 50 and 18 of this repo's. Of upstream's, two were edited: the single-tap case now expects the mute, and one case with taps in it now checks the mute against taps as well as app writes.
+- The cases from 0002: tap mutes, second tap unmutes, the long and short buzz, mute survives a cold start and a power-off, the press that wakes the pendant does not unmute it, a failed save stays muted, a press between 0.3 and 3 seconds does nothing, and every row of the light table.
+- The cases from 0004: a tap does not unmute the app's mute (long buzz, the app's unmute then clears it); the app's mute still holds against taps after a cold start; a tap's mute rewritten by the app becomes the app's; a tap's mute survives a cold start and the next tap clears it.
+- 40 runs of random button presses, charger changes, power cuts, resets and crashes pass. After every start the saved mute matched the taps and app writes so far, with a tap unable to clear the app's mute. Runs with an injected settings fault skip that one check. No run was reset by the watchdog.
 
 Not tested, because it needs a pendant:
 
