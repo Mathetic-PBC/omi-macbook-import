@@ -219,6 +219,10 @@ public struct ClockEntry: Codable, Equatable {
 public enum ClockCorrection {
     /// A difference smaller than this isn't worth correcting.
     public static let threshold: TimeInterval = 5
+    /// A difference larger than this means the pendant restarted (drift
+    /// alone is about 15 s a day), so the records it covers wait until all
+    /// of them are copied (see `RecordJournal.heldFrom`).
+    public static let restartBeyond: TimeInterval = 60
 
     /// The records of one ring, in sequence order, with their times put right.
     ///

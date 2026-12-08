@@ -311,6 +311,28 @@ final class AssembleTests: XCTestCase {
         XCTAssertNil(ring.heldFrom)
     }
 
+    /// Drift is not a restart: records the clock was a few seconds off for
+    /// go out at once, corrected, without waiting for the rest of the range.
+    func testSmallDriftHoldsNothing() throws {
+        let first = RecordMaker.records(frames: frames, start: t0, seconds: 10)
+        let all = first + RecordMaker.records(frames: frames, start: t0 + 400, seconds: 10)
+        let ring = journal("ring-a")
+        // Half the range is here; the pendant holds the rest.
+        try ring.append(records(first))
+        try ring.noteClock(boundary: UInt64(all.count + 50), drift: 15)
+        XCTAssertNil(ring.heldFrom)
+
+        let written = try Assembler(layout: layout).run(device: "Omi", firmware: nil, now: date(t0 + 50_000))
+        XCTAssertEqual(written.count, 1)
+        XCTAssertEqual(written[0].start.timeIntervalSince1970, Double(t0 - 15), accuracy: 1)
+
+        // A difference that only a restart explains still holds the range.
+        let other = journal("ring-b")
+        try other.append(records(first))
+        try other.noteClock(boundary: UInt64(all.count + 50), drift: -61)
+        XCTAssertEqual(other.heldFrom, 0)
+    }
+
     /// A conversation recorded across the moment the clock was put right
     /// stays one recording.
     func testCorrectionDoesNotSplitAConversation() throws {

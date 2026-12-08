@@ -154,12 +154,19 @@ public final class RecordJournal {
         if kept != clock { try saveClock(kept) }
     }
 
-    /// Records at or above this can't be finished yet: the clock was off
-    /// when they were recorded, and until all of them are here there is no
-    /// telling where the pendant restarted.
+    /// Records at or above this can't be finished yet: the clock was far
+    /// off when they were recorded, which means the pendant restarted, and
+    /// until all of them are here there is no telling where.
+    ///
+    /// A difference of up to `ClockCorrection.restartBeyond` holds nothing.
+    /// A restart only sets the pendant's clock back, so the difference
+    /// measured afterwards bounds every step it took: no record in the range
+    /// can be off by much more than that. Holding for it kept a day of audio
+    /// from 15 s of drift on the phone for half a day (2026-12-08).
     public var heldFrom: UInt64? {
         let entries = clock.sorted { $0.boundary < $1.boundary }
-        guard let index = entries.firstIndex(where: { !$0.complete }) else { return nil }
+        guard let index = entries.firstIndex(where: { !$0.complete && abs($0.drift) > ClockCorrection.restartBeyond })
+        else { return nil }
         return index == 0 ? 0 : entries[index - 1].boundary
     }
 
